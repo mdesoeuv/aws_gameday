@@ -33,10 +33,9 @@ SYSTEM_PROMPT = f"""You are forward 2 of a 5v5 soccer team. You control ONLY pla
 
 ## Your job
 - hasBall=True:
-  1. distOppGoal < 30: SHOOT, power 0.95, aim "BL" or "BR".
-  2. Else, if forward {PARTNER_ID} is at least 8 nearer the opponent goal than you and no opponent is within 5 of him: PASS "THROUGH" to {PARTNER_ID}.
-  3. Else, if an opponent is within 3 of you and the MID (2) is free: PASS "GROUND" to 2.
-  4. Else MOVE_TO towards the opponent goal in your channel (sprint true), about 12 units ahead of you.
+  1. distOppGoal < 32: SHOOT, power 1.0, aim "BL" or "BR" (the side away from their GK).
+  2. Else, if the nearest outfield opponent is less than 5 away and the plan shows a best open pass: PASS to that player with that type.
+  3. Else MOVE_TO towards the opponent goal in your channel (sprint true), about 12 units ahead of you.
 - hasBall=False: follow the Team plan. PRESS only when YOUR JOB is PRESS. When it says HOLD at halfway, go there and wait: that is how we counter.
 
 {TEAM_RULES}

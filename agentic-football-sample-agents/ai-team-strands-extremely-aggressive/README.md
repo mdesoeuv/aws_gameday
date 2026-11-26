@@ -21,11 +21,11 @@ Built with [Strands Agents SDK](https://github.com/strands-agents/sdk-python) an
 agents/
 ├── lib/            # Shared library (single source of truth)
 └── ai-team-strands-extremely-aggressive/
-    ├── ai-gk/          # Goalkeeper  (player 0) — Nova Micro
-    ├── ai-def/         # Defender    (player 1) — Nova Lite
-    ├── ai-mid/         # Midfielder  (player 2) — Nova Pro
-    ├── ai-fwd1/        # Forward 1   (player 3) — Nova Micro
-    ├── ai-fwd2/        # Forward 2   (player 4) — Nova Lite
+    ├── ai-gk/          # Goalkeeper  (player 0) — Nova 2 Lite
+    ├── ai-def/         # Defender    (player 1) — Nova 2 Lite
+    ├── ai-mid/         # Midfielder  (player 2) — Nova 2 Lite
+    ├── ai-fwd1/        # Forward 1   (player 3) — Nova 2 Lite
+    ├── ai-fwd2/        # Forward 2   (player 4) — Nova 2 Lite
     ├── deploy_all.py   # Build + deploy script
     └── README.md
 ```

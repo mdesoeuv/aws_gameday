@@ -62,9 +62,8 @@ def _resolve_holder(ball: dict, players: list):
     index had the ball, HOME agents read it as their own: the forward tried
     to shoot a ball it did not have and nobody pressed the real carrier.
 
-    When neither or both candidates are at the ball (the instant possession
-    changes hands, or a state where the ball isn't at the holder's feet) the
-    first match is still used, as before.
+    When the id is ambiguous, the candidate nearest the ball is the holder,
+    also when both or neither are within POSSESSION_RADIUS.
 
     A team discriminator (possessionTeamId / possessionTeamCode), when the
     server sends one, is applied first and makes the tie-break unnecessary.
@@ -87,10 +86,12 @@ def _resolve_holder(ball: dict, players: list):
         matches = [p for p in matches if _is_my_team(p, team_from_code)] or matches
 
     if len(matches) > 1 and isinstance(ball.get("position"), dict):
+        # The candidate nearest the ball holds it. Falling back to the first
+        # match (HOME, when HOME is listed first) whenever both or neither
+        # were within POSSESSION_RADIUS made an AWAY carrier read his own
+        # ball as the opponent's: he marked instead of passing or shooting.
         ball_pos = ball["position"]
-        at_ball = [p for p in matches if dist(p.get("position") or {}, ball_pos) <= POSSESSION_RADIUS]
-        if len(at_ball) == 1:
-            return at_ball[0]
+        return min(matches, key=lambda p: dist(p.get("position") or {}, ball_pos))
     return matches[0] if matches else None
 
 

@@ -29,7 +29,7 @@ SYSTEM_PROMPT = f"""You are the defender of a 5v5 soccer team. You control ONLY 
 ## Your job
 - You are the last line in front of the goalkeeper. Never cross the halfway line.
 - hasBall=False: follow the Team plan. Usually that is MARK (TIGHT) on their most advanced runner. You press only when the plan says YOUR JOB is PRESS.
-- hasBall=True: PASS at once. "GROUND" to the MID (2) if no opponent is within 4 of the line to him, else "THROUGH" to the forward (3 or 4) with the most space. Never pass to the goalkeeper. Never SHOOT. Never dribble forward.
+- hasBall=True: PASS at once to the best open pass from the plan, with that type. If the plan shows none, PASS "AERIAL" to the forward (3 or 4) with the most space. Never pass to the goalkeeper. Never SHOOT. Never dribble forward.
 
 {TEAM_RULES}
 

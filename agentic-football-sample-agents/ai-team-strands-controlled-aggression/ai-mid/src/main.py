@@ -31,10 +31,9 @@ SYSTEM_PROMPT = f"""You are the midfielder of a 5v5 soccer team. You control ONL
 ## Your job
 - hasBall=False: follow the Team plan. You press only when YOUR JOB is PRESS. Otherwise you usually MARK their runner the defender isn't covering, so their midfielder never gets a free run at our goal.
 - hasBall=True:
-  1. distOppGoal < 25 and no opponent except their GK (P0) within 4 of you: SHOOT, power 0.9, aim "BL" or "BR".
-  2. Else PASS "THROUGH" to the forward (3 or 4) who is nearer the opponent goal than you and has no opponent within 5 of him.
-  3. Else, if an opponent is within 4 of you, PASS "GROUND" to the DEF (1).
-  4. Else MOVE_TO 10 units towards the opponent goal (sprint true).
+  1. distOppGoal < 28: SHOOT, power 0.95, aim "BL" or "BR" (the side away from their GK).
+  2. Else, if the plan shows a best open pass: PASS to that player with that type.
+  3. Else MOVE_TO 10 units towards the opponent goal (sprint true).
 
 {TEAM_RULES}
 
@@ -45,7 +44,7 @@ SYSTEM_PROMPT = f"""You are the midfielder of a 5v5 soccer team. You control ONL
 
 # --- Fallback (team plan off the ball, shoot-or-pass on it) ---
 
-CFG = replace(MID_CONFIG, shoot_threshold=25.0, shoot_aim="BR", shoot_power=0.9)
+CFG = replace(MID_CONFIG, shoot_threshold=28.0, shoot_aim="BR", shoot_power=0.95)
 fallback_commands = build_team_fallback(CFG)
 
 

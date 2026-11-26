@@ -112,6 +112,16 @@ def test_away_holder_at_the_ball_is_not_read_as_home():
     print("=== HOLDER: shared id resolves to the player at the ball ===")
 
 
+def test_nearest_candidate_wins_when_neither_is_at_the_ball():
+    """Ball 6 from away p3 and 20 from home p3: away p3 holds it (used to fall back to home, listed first)."""
+    players = copy.deepcopy(_players())
+    away3 = next(p for p in players if p["teamCode"] == "away" and p["agentId"] == "agentId_3")
+    ball = _ball(position={"x": away3["position"]["x"] - 6, "y": away3["position"]["y"], "z": 0})
+    assert holder_is_me(ball, players, AWAY, 3) is True
+    assert holder_is_me(ball, players, HOME, 3) is False
+    print("=== HOLDER: nearest candidate wins outside the radius ===")
+
+
 def test_team_discriminator_wins_when_sent():
     ball = _ball(possessionTeamCode="away")
     assert get_possession_info(ball, _players(), HOME)[2] is False
