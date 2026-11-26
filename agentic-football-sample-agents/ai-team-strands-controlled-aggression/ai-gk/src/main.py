@@ -1,6 +1,6 @@
 """
 AI Soccer Goalkeeper Agent (EXTREMELY DEFENSIVE) — Controls ONLY player 0 (Goalkeeper).
-Uses Strands SDK + Amazon Nova 2 Lite (override with the MODEL_ID env var).
+Uses Strands SDK + Amazon Nova Pro (override with the MODEL_ID env var).
 """
 
 import os, sys; sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "lib")); sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "lib"))
@@ -68,7 +68,7 @@ fallback_commands = build_fallback(GK_CONFIG)
 
 # --- Wire it up ---
 
-MODEL_ID = os.environ.get("MODEL_ID", "us.amazon.nova-2-lite-v1:0")
+MODEL_ID = os.environ.get("MODEL_ID", "us.amazon.nova-pro-v1:0")
 agent = create_agent(SYSTEM_PROMPT, model_id=MODEL_ID)
 create_invoke_handler(
     app, agent, MY_PLAYER_ID, POSITION_LABEL, fallback_commands,

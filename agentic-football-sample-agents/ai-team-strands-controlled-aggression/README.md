@@ -32,7 +32,7 @@ Each player has two layers that play the same plan:
      passing lane, and the DEF marks their most advanced runner.
    - All 5 agents see the same state and run the same ranking, so they agree on who
      presses or chases without talking to each other.
-2. **LLM** (Nova 2 Lite; Nova Pro for the midfielder): reads the state summary, the tactics block, the coach
+2. **LLM** (Nova Pro for all five agents): reads the state summary, the tactics block, the coach
    messages and the brain's suggested command, and returns one command.
 
 `DECISION_MODE` picks how they combine:
@@ -49,7 +49,7 @@ All are optional. Set them on the AgentCore runtimes.
 
 | Variable           | Default  | Meaning |
 |--------------------|----------|---------|
-| `MODEL_ID`         | `us.amazon.nova-2-lite-v1:0` | Bedrock model or inference profile for that agent. Extended thinking stays off (the default), which keeps answers fast. To try Claude, `us.anthropic.claude-haiku-4-5-20251001-v1:0` works through the same Converse API once Anthropic models are enabled for the account. |
+| `MODEL_ID`         | `us.amazon.nova-pro-v1:0` | Bedrock model or inference profile for that agent. Extended thinking stays off (the default), which keeps answers fast. To try Claude, `us.anthropic.claude-haiku-4-5-20251001-v1:0` works through the same Converse API once Anthropic models are enabled for the account. |
 | `DECISION_MODE`    | `hybrid` | See above |
 | `LLM_DEADLINE_S`   | `2.0`    | Hard wall-clock limit for the LLM call. Ticks arrive about every 2 s and the server gives up at 5 s. |
 | `MATCH_DURATION_S` | `300`    | Match length, used for "late game". The real value isn't documented: check the "Previous match ended at gameTime=" log line after a match and set it. |
@@ -73,11 +73,11 @@ between. If the server shows only one message at a time, vary the text to repeat
 agentic-football-sample-agents/
 ├── lib/                       # Shared library (brain.py, tactics.py, state.py, ...)
 └── ai-team-strands-controlled-aggression/
-    ├── ai-gk/     # Goalkeeper  (player 0) — Nova 2 Lite
-    ├── ai-def/    # Defender    (player 1) — Nova 2 Lite
+    ├── ai-gk/     # Goalkeeper  (player 0) — Nova Pro (v1)
+    ├── ai-def/    # Defender    (player 1) — Nova Pro (v1)
     ├── ai-mid/    # Midfielder  (player 2) — Nova Pro (v1)
-    ├── ai-fwd1/   # Forward 1   (player 3) — Nova 2 Lite, negative-y channel
-    ├── ai-fwd2/   # Forward 2   (player 4) — Nova 2 Lite, positive-y channel
+    ├── ai-fwd1/   # Forward 1   (player 3) — Nova Pro (v1), negative-y channel
+    ├── ai-fwd2/   # Forward 2   (player 4) — Nova Pro (v1), positive-y channel
     ├── agentcore/ # AgentCore project config
     └── deploy_all.py
 ```
