@@ -52,11 +52,11 @@ def test_fallback_shoot():
 
 
 def test_fallback_press():
-    """Opponent has ball near FWD1 — should PRESS_BALL."""
+    """Opponent P1 has the ball and FWD1 is our nearest player — should PRESS_BALL."""
     print(f"=== FALLBACK PRESS ({POSITION_LABEL}) ===")
     state = json.loads(json.dumps(GAME_STATE))
-    state["ball"]["possessionAgentId"] = "agentId_6"  # opponent has ball
-    state["ball"]["position"] = {"x": 18, "y": -3}  # near FWD1
+    state["ball"]["possessionAgentId"] = "agentId_1"  # away P1 at (10,-3) is at the ball
+    state["ball"]["position"] = {"x": 11, "y": -3}
     cmds = fallback_commands(state, TEAM_ID, MY_PLAYER_ID)
     for c in cmds:
         print(f"  P{c['playerId']}: {c['commandType']} {c.get('parameters', {})}")

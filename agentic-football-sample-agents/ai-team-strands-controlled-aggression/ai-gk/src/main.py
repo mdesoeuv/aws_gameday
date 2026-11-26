@@ -1,14 +1,22 @@
 """
-AI Soccer Goalkeeper Agent (EXTREMELY DEFENSIVE) — Controls ONLY player 0 (Goalkeeper).
+AI Soccer Goalkeeper Agent — Controls ONLY player 0 (Goalkeeper).
 Uses Strands SDK + Amazon Nova Pro (override with the MODEL_ID env var).
+
+Off the ball the team plan (lib/team_roles.py) keeps him between the ball and
+the goal; on the ball the LLM picks the distribution.
 """
 
 import os, sys; sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "lib")); sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "lib"))
 from _bootstrap import setup_lib_path; setup_lib_path(__file__)
 
+from dataclasses import replace
+
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
 from agent_base import create_agent, create_invoke_handler
-from fallback import build_fallback, GK_CONFIG
+from fallback import GK_CONFIG
+from team_roles import (
+    COMMANDS_AND_FIELD, TEAM_RULES, build_team_fallback, commands_fit_ball, response_rules, summarize,
+)
 
 app = BedrockAgentCoreApp()
 
@@ -18,61 +26,41 @@ POSITION_LABEL = "GK"
 
 # --- System Prompt ---
 
-SYSTEM_PROMPT = f"""You are an EXTREMELY DEFENSIVE AI soccer goalkeeper controlling ONLY player {MY_PLAYER_ID} (the Goalkeeper) in a 5v5 match. You receive game state each tick and must return commands for YOUR player only.
+SYSTEM_PROMPT = f"""You are the goalkeeper of a 5v5 soccer team. You control ONLY player {MY_PLAYER_ID}. Each tick you get the game state and return one command.
 
-## Your Role — Deep Defensive Goalkeeper
-- NEVER leave your goal line. Stay as deep as possible at all times.
-- Position yourself exactly between the ball and the center of your goal — always.
-- Track the ball laterally but NEVER move forward past x=-45 (if HOME) or x=45 (if AWAY).
-- Use GK_DISTRIBUTE with THROW to the nearest defender — always play it safe.
-- INTERCEPT only when the ball is within 5 units of you — do not come off your line.
-- NEVER sprint. Conserve all stamina for saves.
-- Your only job is to prevent goals. Nothing else matters.
+## Your job
+- hasBall=True: GK_DISTRIBUTE at once. THROW to the DEF (1) or MID (2) when no opponent is within 6 of him; otherwise KICK to the forward (3 or 4) with the most space around him.
+- hasBall=False: follow the Team plan. Stay between the ball and the centre of your goal, never more than 12 out from your goal line.
+- Never sprint unless YOUR JOB is CHASE.
 
-## Available Commands (commandType → parameters)
+{TEAM_RULES}
 
-ONE-SHOT:
-- MOVE_TO: target_x (float), target_y (float), sprint (bool) — stay near goal line only
-- GK_DISTRIBUTE: target_player_id (int), method ("THROW"|"KICK") — ALWAYS use THROW to nearest defender when you have the ball
-- SLIDE_TACKLE: target_player_id (int), sprint (bool), distance (float) — last resort only
+{COMMANDS_AND_FIELD}
 
-MAINTAINED:
-- INTERCEPT: aggressive (bool) — set to false, only intercept very close balls
-- FOLLOW_PLAYER: target_player_id (int), target_team ("HOME"|"AWAY"), distance (float)
-
-TACTICAL:
-- SET_STANCE: stance (0=Balanced, 1=Attack, 2=Defend)
-- CLEAR_OVERRIDE: {{}}
-- RESET: {{}} — clear all overrides — return to default AI
-
-## Priority
-1. If you have the ball → GK_DISTRIBUTE immediately
-2. If ball is within 5 units → INTERCEPT
-3. Otherwise → MOVE_TO to stay between ball and goal center
-
-## Field
-- Coordinates: x roughly -55 to +55, y roughly -35 to +35
-- Team 0 (HOME) defends -x, attacks toward +x
-- Team 1 (AWAY) defends +x, attacks toward -x
-
-## Response
-Return ONLY a JSON array with exactly ONE command for player {MY_PLAYER_ID}.
-Example: [{{"commandType":"GK_DISTRIBUTE","playerId":{MY_PLAYER_ID},"parameters":{{"target_player_id":1,"method":"THROW"}},"duration":0}}]
-Return ONLY the JSON array, no text before or after."""
+{response_rules(MY_PLAYER_ID)}"""
 
 
-# --- Fallback ---
+# --- Fallback (team plan off the ball, GK distribution on it) ---
 
-fallback_commands = build_fallback(GK_CONFIG)
+CFG = replace(GK_CONFIG, distribute_method="THROW", distribute_target="nearest")
+fallback_commands = build_team_fallback(CFG)
 
 
 # --- Wire it up ---
 
 MODEL_ID = os.environ.get("MODEL_ID", "us.amazon.nova-pro-v1:0")
-agent = create_agent(SYSTEM_PROMPT, model_id=MODEL_ID)
+LLM_DEADLINE_S = float(os.environ.get("LLM_DEADLINE_S", "2.5"))
+agent = create_agent(
+    SYSTEM_PROMPT, model_id=MODEL_ID,
+    max_tokens=150, temperature=0.2, read_timeout_s=3.5, max_attempts=1,
+)
 create_invoke_handler(
     app, agent, MY_PLAYER_ID, POSITION_LABEL, fallback_commands,
-    fallback_cfg=GK_CONFIG,
+    fallback_cfg=CFG,
+    summarize_fn=summarize,
+    reset_history_each_tick=True,
+    llm_deadline_s=LLM_DEADLINE_S,
+    validate_fn=commands_fit_ball,
 )
 
 if __name__ == "__main__":

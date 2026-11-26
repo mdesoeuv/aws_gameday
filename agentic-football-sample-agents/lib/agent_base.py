@@ -105,6 +105,7 @@ def create_invoke_handler(
     reset_history_each_tick: bool = False,
     rules_first: Callable[[dict, int, int], list[dict] | None] | None = None,
     llm_deadline_s: float | None = None,
+    validate_fn: Callable[[list[dict], dict, int, int], bool] | None = None,
 ):
     """Create and register the @app.entrypoint invoke handler.
 
@@ -133,6 +134,10 @@ def create_invoke_handler(
                                (connect + read can exceed 5 s). While a timed
                                out call is still running, later ticks skip the
                                LLM instead of queueing behind it.
+      validate_fn              validate_fn(commands, game_state, team_id,
+                               player_id) returns False when the LLM's
+                               commands can't work (e.g. SHOOT without the
+                               ball). The fallback answers instead.
     """
     log = app.logger
     last_resort = build_last_resort(fallback_cfg, my_player_id)
@@ -210,6 +215,12 @@ def create_invoke_handler(
                 log.warn(f"{position_label} recovered malformed JSON from the model: {raw[:200]}")
 
             commands = parse_commands(response_text, team_id, effective_pid, on_recovered)
+
+            if commands and validate_fn is not None and not validate_fn(commands, game_state, team_id, effective_pid):
+                log.warn(f"{position_label} LLM command doesn't fit who has the ball "
+                         f"({[c.get('commandType') for c in commands]}), using fallback")
+                yield json.dumps(fallback_fn(game_state, team_id, effective_pid))
+                return
 
             if commands:
                 log.info(f"LLM returned {len(commands)} commands: "

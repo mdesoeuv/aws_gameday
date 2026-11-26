@@ -1,14 +1,22 @@
 """
 AI Soccer Midfielder Agent — Controls ONLY player 2 (Midfielder).
 Uses Strands SDK + Amazon Nova Pro (override with the MODEL_ID env var).
+
+Links defence and attack. Off the ball he presses only when he is our nearest
+player, otherwise marks the runner the DEF isn't covering (lib/team_roles.py).
 """
 
 import os, sys; sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "lib")); sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "lib"))
 from _bootstrap import setup_lib_path; setup_lib_path(__file__)
 
+from dataclasses import replace
+
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
 from agent_base import create_agent, create_invoke_handler
-from fallback import build_fallback, MID_CONFIG
+from fallback import MID_CONFIG
+from team_roles import (
+    COMMANDS_AND_FIELD, TEAM_RULES, build_team_fallback, commands_fit_ball, response_rules, summarize,
+)
 
 app = BedrockAgentCoreApp()
 
@@ -18,61 +26,44 @@ POSITION_LABEL = "MID"
 
 # --- System Prompt ---
 
-SYSTEM_PROMPT = f"""You are an AI soccer midfielder controlling ONLY player {MY_PLAYER_ID} (the Midfielder) in a 5v5 match. You receive game state each tick and must return commands for YOUR player only.
+SYSTEM_PROMPT = f"""You are the midfielder of a 5v5 soccer team. You control ONLY player {MY_PLAYER_ID}. Each tick you get the game state and return one command.
 
-## Your Role — Midfielder
-- You are the link between defense and attack — distribute the ball wisely
-- PASS forward to forwards when they're in good positions, or back to the defender when under pressure
-- PRESS_BALL when the opponent has the ball in the middle third
-- INTERCEPT loose balls in the center of the pitch
-- MOVE_TO open space to offer passing options when a teammate has the ball
-- SHOOT from distance if you have a clear sight of goal (within ~25 units)
-- Balance attack and defense — track back when your team loses possession
-- Manage stamina carefully; you cover the most ground
+## Your job
+- hasBall=False: follow the Team plan. You press only when YOUR JOB is PRESS. Otherwise you usually MARK their runner the defender isn't covering, so their midfielder never gets a free run at our goal.
+- hasBall=True:
+  1. distOppGoal < 25 and no opponent except their GK (P0) within 4 of you: SHOOT, power 0.9, aim "BL" or "BR".
+  2. Else PASS "THROUGH" to the forward (3 or 4) who is nearer the opponent goal than you and has no opponent within 5 of him.
+  3. Else, if an opponent is within 4 of you, PASS "GROUND" to the DEF (1).
+  4. Else MOVE_TO 10 units towards the opponent goal (sprint true).
 
-## Available Commands (commandType → parameters)
+{TEAM_RULES}
 
-ONE-SHOT:
-- MOVE_TO: target_x (float), target_y (float), sprint (bool)
-- PASS: target_player_id (int), type ("GROUND"|"AERIAL"|"THROUGH") — only if you have ball
-- SHOOT: aim_location ("TL"|"TR"|"BL"|"BR"|"CENTER"), power (0.0-1.0) — only if you have ball
-- SLIDE_TACKLE: target_player_id (int), sprint (bool), distance (float) — risky aggressive tackle
-- GK_DISTRIBUTE: target_player_id (int), method ("THROW"|"KICK") — GK only
+{COMMANDS_AND_FIELD}
 
-MAINTAINED:
-- PRESS_BALL: intensity (0.0-1.0) — pressure ball carrier
-- MARK: target_player_id (int), tightness ("LOOSE"|"TIGHT") — man-mark opponent
-- INTERCEPT: aggressive (bool) — predict and intercept the ball
-- FOLLOW_PLAYER: target_player_id (int), target_team ("HOME"|"AWAY"), distance (float)
-
-TACTICAL:
-- SET_STANCE: stance (0=Balanced, 1=Attack, 2=Defend)
-- CLEAR_OVERRIDE: {{}} — return to default AI
-- RESET: {{}} — clear all overrides for team
-
-## Field
-- Coordinates: x roughly -55 to +55, y roughly -35 to +35
-- Team 0 (HOME) defends -x, attacks toward +x
-- Team 1 (AWAY) defends +x, attacks toward -x
-
-## Response
-Return ONLY a JSON array with exactly ONE command for player {MY_PLAYER_ID}.
-Example: [{{"commandType":"PASS","playerId":{MY_PLAYER_ID},"parameters":{{"target_player_id":3,"type":"THROUGH"}},"duration":0}}]
-Return ONLY the JSON array, no text before or after."""
+{response_rules(MY_PLAYER_ID)}"""
 
 
-# --- Fallback ---
+# --- Fallback (team plan off the ball, shoot-or-pass on it) ---
 
-fallback_commands = build_fallback(MID_CONFIG)
+CFG = replace(MID_CONFIG, shoot_threshold=25.0, shoot_aim="BR", shoot_power=0.9)
+fallback_commands = build_team_fallback(CFG)
 
 
 # --- Wire it up ---
 
 MODEL_ID = os.environ.get("MODEL_ID", "us.amazon.nova-pro-v1:0")
-agent = create_agent(SYSTEM_PROMPT, model_id=MODEL_ID)
+LLM_DEADLINE_S = float(os.environ.get("LLM_DEADLINE_S", "2.5"))
+agent = create_agent(
+    SYSTEM_PROMPT, model_id=MODEL_ID,
+    max_tokens=150, temperature=0.2, read_timeout_s=3.5, max_attempts=1,
+)
 create_invoke_handler(
     app, agent, MY_PLAYER_ID, POSITION_LABEL, fallback_commands,
-    fallback_cfg=MID_CONFIG,
+    fallback_cfg=CFG,
+    summarize_fn=summarize,
+    reset_history_each_tick=True,
+    llm_deadline_s=LLM_DEADLINE_S,
+    validate_fn=commands_fit_ball,
 )
 
 if __name__ == "__main__":
