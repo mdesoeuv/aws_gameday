@@ -32,7 +32,7 @@ Each player has two layers that play the same plan:
      passing lane, and the DEF marks their most advanced runner.
    - All 5 agents see the same state and run the same ranking, so they agree on who
      presses or chases without talking to each other.
-2. **LLM** (Nova 2 Lite): reads the state summary, the tactics block, the coach
+2. **LLM** (Nova 2 Lite; Nova Pro for the midfielder): reads the state summary, the tactics block, the coach
    messages and the brain's suggested command, and returns one command.
 
 `DECISION_MODE` picks how they combine:
@@ -75,7 +75,7 @@ agentic-football-sample-agents/
 └── ai-team-strands-controlled-aggression/
     ├── ai-gk/     # Goalkeeper  (player 0) — Nova 2 Lite
     ├── ai-def/    # Defender    (player 1) — Nova 2 Lite
-    ├── ai-mid/    # Midfielder  (player 2) — Nova 2 Lite
+    ├── ai-mid/    # Midfielder  (player 2) — Nova Pro (v1)
     ├── ai-fwd1/   # Forward 1   (player 3) — Nova 2 Lite, negative-y channel
     ├── ai-fwd2/   # Forward 2   (player 4) — Nova 2 Lite, positive-y channel
     ├── agentcore/ # AgentCore project config
