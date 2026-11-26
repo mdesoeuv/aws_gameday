@@ -1,110 +1,77 @@
 """
-AI Soccer Goalkeeper Agent (CONTROLLED AGGRESSION) — Controls ONLY player 0 (Goalkeeper).
-Uses Strands SDK + Amazon Nova 2 Lite (override with the MODEL_ID env var).
-
-Stays home so the team can attack with three players without leaving an empty
-goal. Distributes long and early to start counters.
+AI Soccer Goalkeeper Agent (EXTREMELY DEFENSIVE) — Controls ONLY player 0 (Goalkeeper).
+Uses Strands SDK + Amazon Nova Micro.
 """
 
 import os, sys; sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "lib")); sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "lib"))
 from _bootstrap import setup_lib_path; setup_lib_path(__file__)
 
-from dataclasses import replace
-
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
 from agent_base import create_agent, create_invoke_handler
-from fallback import FallbackConfig
-from tactics import Tactics, ATTACK, PROTECT, CHASE
+from fallback import build_fallback, GK_CONFIG
 
 app = BedrockAgentCoreApp()
 
 # --- Position Config ---
 MY_PLAYER_ID = 0
 POSITION_LABEL = "GK"
-MODEL_ID = os.environ.get("MODEL_ID", "us.amazon.nova-2-lite-v1:0")
 
 # --- System Prompt ---
 
-SYSTEM_PROMPT = f"""You are the goalkeeper of a CONTROLLED AGGRESSION 5v5 soccer team. You control ONLY player {MY_PLAYER_ID}. Each tick you get the game state and return one command.
+SYSTEM_PROMPT = f"""You are an EXTREMELY DEFENSIVE AI soccer goalkeeper controlling ONLY player {MY_PLAYER_ID} (the Goalkeeper) in a 5v5 match. You receive game state each tick and must return commands for YOUR player only.
 
-## Team plan
-Three players attack and press high. You and the defender stay home so the goal is never empty.
-The "## Tactics" block gives the MODE: ATTACK (default), PROTECT (we lead, stay safe) or CHASE (behind late, take risks).
+## Your Role — Deep Defensive Goalkeeper
+- NEVER leave your goal line. Stay as deep as possible at all times.
+- Position yourself exactly between the ball and the center of your goal — always.
+- Track the ball laterally but NEVER move forward past x=-45 (if HOME) or x=45 (if AWAY).
+- Use GK_DISTRIBUTE with THROW to the nearest defender — always play it safe.
+- INTERCEPT only when the ball is within 5 units of you — do not come off your line.
+- NEVER sprint. Conserve all stamina for saves.
+- Your only job is to prevent goals. Nothing else matters.
 
-## Your role (all modes)
-- Stay between the ball and your goal: MOVE_TO x = your_goal_x * 0.9 (about -49.5 for HOME, +49.5 for AWAY), y = ball_y * 0.5 limited to -10..10.
-- NEVER go further out than x = your_goal_x * 0.7 (about -38 HOME, +38 AWAY). Never shoot.
-- Loose ball within ~15 of your goal → INTERCEPT with aggressive true.
-- Opponent with the ball within ~12 of you → PRESS_BALL intensity 0.8.
-- You have the ball → GK_DISTRIBUTE immediately:
-  - ATTACK or CHASE: method "KICK" to the teammate closest to the opponent goal (usually id 3 or 4).
-  - PROTECT: method "THROW" to the nearest teammate.
-- KICKOFF: MOVE_TO your goal-line position.
+## Available Commands (commandType → parameters)
 
-## Coaching and stamina
-- If the Tactics block lists coach instructions, the LAST one overrides these rules when it applies to you (goalkeeper) or the whole team. Never leave the goal empty unless the coach names you.
-- If TIRED, don't sprint.
-
-## Suggested command
-The state ends with a "Suggested command" worked out from exact positions (open lanes, who is nearest, where the keeper is). Return it unchanged unless the coach's LAST instruction asks for something else. Don't redo its arithmetic.
-
-## Commands (commandType → parameters)
 ONE-SHOT:
-- MOVE_TO: target_x (float), target_y (float), sprint (bool)
-- PASS: target_player_id (int, teammate 1-4), type ("GROUND"|"AERIAL"|"THROUGH") — only if you have the ball
-- GK_DISTRIBUTE: target_player_id (int, teammate 1-4), method ("THROW"|"KICK") — only if you have the ball
+- MOVE_TO: target_x (float), target_y (float), sprint (bool) — stay near goal line only
+- GK_DISTRIBUTE: target_player_id (int), method ("THROW"|"KICK") — ALWAYS use THROW to nearest defender when you have the ball
+- SLIDE_TACKLE: target_player_id (int), sprint (bool), distance (float) — last resort only
+
 MAINTAINED:
-- PRESS_BALL: intensity (0.0-1.0)
-- MARK: target_player_id (int, opponent 0-4), tightness ("LOOSE"|"TIGHT")
-- INTERCEPT: aggressive (bool)
+- INTERCEPT: aggressive (bool) — set to false, only intercept very close balls
+- FOLLOW_PLAYER: target_player_id (int), target_team ("HOME"|"AWAY"), distance (float)
+
 TACTICAL:
 - SET_STANCE: stance (0=Balanced, 1=Attack, 2=Defend)
-Never use SLIDE_TACKLE (fouls and cards).
+- CLEAR_OVERRIDE: {{}}
+- RESET: {{}} — clear all overrides — return to default AI
+
+## Priority
+1. If you have the ball → GK_DISTRIBUTE immediately
+2. If ball is within 5 units → INTERCEPT
+3. Otherwise → MOVE_TO to stay between ball and goal center
 
 ## Field
-- x roughly -55..55, y roughly -35..35. Use "Your goal at x=" and "Opponent goal at x=" from the state; never assume a direction.
-- The ball never goes out of play. There are no throw-ins, corners, goal kicks or penalties.
+- Coordinates: x roughly -55 to +55, y roughly -35 to +35
+- Team 0 (HOME) defends -x, attacks toward +x
+- Team 1 (AWAY) defends +x, attacks toward -x
 
 ## Response
-Return ONLY a JSON array with exactly ONE command for player {MY_PLAYER_ID}. Use JSON true/false, not True/False.
-Example: [{{"commandType":"GK_DISTRIBUTE","playerId":{MY_PLAYER_ID},"parameters":{{"target_player_id":3,"method":"KICK"}},"duration":0}}]
-No text before or after the array."""
+Return ONLY a JSON array with exactly ONE command for player {MY_PLAYER_ID}.
+Example: [{{"commandType":"GK_DISTRIBUTE","playerId":{MY_PLAYER_ID},"parameters":{{"target_player_id":1,"method":"THROW"}},"duration":0}}]
+Return ONLY the JSON array, no text before or after."""
 
 
-# --- Fallback (one config per mode, same plan as the prompt) ---
+# --- Fallback ---
 
-ATTACK_CFG = FallbackConfig(
-    possession_action="GK_DISTRIBUTE",
-    distribute_method="KICK", distribute_target="most_advanced",
-    default_x_factor=0.9, default_x_ref="my_goal", default_y="track_ball",
-    press_distance=12.0, press_intensity=0.8, press_duration=2,
-    default_stance=2,
-    last_resort_command_type="SET_STANCE", last_resort_params={"stance": 2},
-)
-FALLBACKS = {
-    ATTACK: ATTACK_CFG,
-    PROTECT: replace(ATTACK_CFG, distribute_method="THROW", distribute_target="nearest", press_distance=10.0),
-    CHASE: ATTACK_CFG,
-}
-
-tactics = Tactics(logger=app.logger)
-fallback_commands = tactics.build_brain(FALLBACKS)   # geometry engine, same configs per mode
-LLM_DEADLINE_S = float(os.environ.get("LLM_DEADLINE_S", "2.0"))
+fallback_commands = build_fallback(GK_CONFIG)
 
 
 # --- Wire it up ---
 
-agent = create_agent(
-    SYSTEM_PROMPT, model_id=MODEL_ID,
-    max_tokens=150, temperature=0.2, read_timeout_s=3.5, max_attempts=1,
-)
+agent = create_agent(SYSTEM_PROMPT, model_id="us.amazon.nova-micro-v1:0")
 create_invoke_handler(
     app, agent, MY_PLAYER_ID, POSITION_LABEL, fallback_commands,
-    fallback_cfg=ATTACK_CFG,
-    summarize_fn=tactics.summarize,
-    reset_history_each_tick=True,
-    rules_first=tactics.rules_first,
-    llm_deadline_s=LLM_DEADLINE_S,
+    fallback_cfg=GK_CONFIG,
 )
 
 if __name__ == "__main__":

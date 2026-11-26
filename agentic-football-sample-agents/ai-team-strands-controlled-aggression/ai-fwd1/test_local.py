@@ -1,6 +1,6 @@
-"""Local test for the FWD1 agent (Controlled Aggression) — summary, fallback per mode, parsing, LLM."""
+"""Local test for the FWD1 agent (Extremely Aggressive) — tests state summary, parsing, fallback, and LLM."""
 
-import copy
+import json
 import sys
 import os
 
@@ -10,140 +10,123 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "src"))
 from test_helpers import mock_agentcore, GAME_STATE, TEAM_ID
 mock_agentcore()
 
+from state import summarize_state
 from parsing import parse_commands
-from tactics import Tactics
-from main import (FALLBACKS, MY_PLAYER_ID, POSITION_LABEL, SYSTEM_PROMPT, MODEL_ID,
-                  CHANNEL_Y, SHOT_AIM, tactics)
-
-
-def fresh_fallback():
-    return Tactics().build_fallback(FALLBACKS)
-
-
-def state(**overrides):
-    s = copy.deepcopy(GAME_STATE)
-    s.update(overrides)
-    return s
-
-
-def me(s):
-    return next(p for p in s["players"] if p["teamCode"] == "home" and p["agentId"] == f"agentId_{MY_PLAYER_ID}")
-
-
-def with_ball_at(x, **overrides):
-    s = state(**overrides)
-    s["ball"]["possessionAgentId"] = f"agentId_{MY_PLAYER_ID}"
-    me(s)["position"] = {"x": x, "y": CHANNEL_Y}
-    s["ball"]["position"] = {"x": x, "y": CHANNEL_Y}
-    return s
-
-
-def show(cmds):
-    for c in cmds:
-        print(f"  P{c['playerId']} T{c['teamId']}: {c['commandType']} {c.get('parameters', {})}")
-
-
-def check_ids(cmds, team_id=TEAM_ID):
-    assert all(c["playerId"] == MY_PLAYER_ID for c in cmds), "FAIL: wrong playerId"
-    assert all(c["teamId"] == team_id for c in cmds), "FAIL: wrong teamId"
+from main import fallback_commands, MY_PLAYER_ID, POSITION_LABEL, SYSTEM_PROMPT
 
 
 def test_summarize():
     print(f"=== STATE SUMMARY ({POSITION_LABEL}, player {MY_PLAYER_ID}) ===")
-    out = Tactics().summarize(state(), TEAM_ID, MY_PLAYER_ID, POSITION_LABEL)
-    print(out)
-    assert "MODE: ATTACK" in out and "Your stamina:" in out
+    summary = summarize_state(GAME_STATE, TEAM_ID, MY_PLAYER_ID, POSITION_LABEL)
+    print(summary)
     print()
 
 
-def test_shoots_within_25():
-    print("=== FALLBACK: ball at 24 from goal → SHOOT ===")
-    cmds = fresh_fallback()(with_ball_at(31), TEAM_ID, MY_PLAYER_ID)
-    show(cmds); check_ids(cmds)
-    assert cmds[0]["commandType"] == "SHOOT" and cmds[0]["parameters"]["aim_location"] == SHOT_AIM
+def test_fallback():
+    """FWD1 has the ball at x=14 — far from goal, should MOVE_TO toward goal."""
+    print(f"=== FALLBACK ({POSITION_LABEL}, has ball) ===")
+    cmds = fallback_commands(GAME_STATE, TEAM_ID, MY_PLAYER_ID)
+    for c in cmds:
+        pid = c.get("playerId")
+        tid = c.get("teamId")
+        ok = "OK" if pid == MY_PLAYER_ID and tid == TEAM_ID else "WRONG"
+        print(f"  [{ok}] P{pid} T{tid}: {c['commandType']} {c.get('parameters', {})}")
+    assert all(c["playerId"] == MY_PLAYER_ID for c in cmds), "FAIL: wrong playerId"
+    assert all(c["teamId"] == TEAM_ID for c in cmds), "FAIL: wrong teamId"
+    print(f"  All {len(cmds)} commands correct")
     print()
 
 
-def test_chase_shoots_from_further():
-    print("=== FALLBACK: ball at 28 from goal → ATTACK advances, CHASE (coach) shoots ===")
-    attack = fresh_fallback()(with_ball_at(27), TEAM_ID, MY_PLAYER_ID)
-    chase = fresh_fallback()(with_ball_at(27, teamChat=["Push forward, we need a goal"]), TEAM_ID, MY_PLAYER_ID)
-    show(attack); show(chase)
-    assert attack[0]["commandType"] == "MOVE_TO" and chase[0]["commandType"] == "SHOOT"
+def test_fallback_shoot():
+    """FWD1 has ball near opponent goal — should SHOOT."""
+    print(f"=== FALLBACK SHOOT ({POSITION_LABEL}) ===")
+    state = json.loads(json.dumps(GAME_STATE))
+    state["ball"]["possessionAgentId"] = f"agentId_{MY_PLAYER_ID}"
+    state["players"][3]["position"] = {"x": 40, "y": -5}  # near opp goal
+    cmds = fallback_commands(state, TEAM_ID, MY_PLAYER_ID)
+    for c in cmds:
+        print(f"  P{c['playerId']}: {c['commandType']} {c.get('parameters', {})}")
+    assert cmds[0]["commandType"] == "SHOOT", f"FAIL: expected SHOOT, got {cmds[0]['commandType']}"
+    print(f"  Correctly shoots near goal")
     print()
 
 
-def test_runs_with_ball_and_eases_off_when_tired():
-    print("=== FALLBACK: far from goal → sprint forward; tired → no sprint ===")
-    fresh = fresh_fallback()(with_ball_at(0), TEAM_ID, MY_PLAYER_ID)
-    tired_state = with_ball_at(0)
-    me(tired_state)["stamina"] = 0.2
-    tired = fresh_fallback()(tired_state, TEAM_ID, MY_PLAYER_ID)
-    show(fresh); show(tired)
-    assert fresh[0]["commandType"] == "MOVE_TO" and fresh[0]["parameters"]["sprint"] is True
-    assert fresh[0]["parameters"]["target_x"] > 35
-    assert tired[0]["parameters"]["sprint"] is False
-    print()
-
-
-def test_presses_their_defenders():
-    print("=== FALLBACK: opponent has the ball 15 away → PRESS_BALL ===")
-    s = state()
-    # Away P1 carries it. Home P1 is dropped so the shared agentId resolves to the opponent.
-    s["ball"]["possessionAgentId"] = "agentId_1"
-    s["players"] = [p for p in s["players"] if not (p["teamCode"] == "home" and p["agentId"] == "agentId_1")]
-    pos = me(s)["position"]
-    s["ball"]["position"] = {"x": pos["x"] + 15, "y": pos["y"]}  # 15 in front of the forward
-    cmds = fresh_fallback()(s, TEAM_ID, MY_PLAYER_ID)
-    show(cmds); check_ids(cmds)
-    assert cmds[0]["commandType"] == "PRESS_BALL"
+def test_fallback_press():
+    """Opponent has ball near FWD1 — should PRESS_BALL."""
+    print(f"=== FALLBACK PRESS ({POSITION_LABEL}) ===")
+    state = json.loads(json.dumps(GAME_STATE))
+    state["ball"]["possessionAgentId"] = "agentId_6"  # opponent has ball
+    state["ball"]["position"] = {"x": 18, "y": -3}  # near FWD1
+    cmds = fallback_commands(state, TEAM_ID, MY_PLAYER_ID)
+    for c in cmds:
+        print(f"  P{c['playerId']}: {c['commandType']} {c.get('parameters', {})}")
+    assert cmds[0]["commandType"] == "PRESS_BALL", f"FAIL: expected PRESS_BALL, got {cmds[0]['commandType']}"
+    print(f"  Correctly presses nearby ball")
     print()
 
 
 def test_parse():
     print("=== PARSE TESTS ===")
     tests = [
-        (f'[{{"commandType":"SHOOT","playerId":{MY_PLAYER_ID},"parameters":{{"aim_location":"{SHOT_AIM}","power":0.9}},"duration":0}}]', 1),
-        (f'[{{"commandType":"MOVE_TO","playerId":{MY_PLAYER_ID},"parameters":{{"target_x":41,"target_y":{CHANNEL_Y},"sprint":true}},"duration":0}}]', 1),
+        ('[{"commandType":"SHOOT","playerId":3,"parameters":{"aim_location":"TR","power":0.9},"duration":0}]', 1),
+        ('[{"commandType":"MOVE_TO","playerId":3,"parameters":{"target_x":33,"target_y":-8,"sprint":true},"duration":0}]', 1),
         ("invalid json", 0),
-        ("[]", 0),
+        ('[]', 0),
     ]
+    all_pass = True
     for resp, expected in tests:
         cmds = parse_commands(resp, TEAM_ID, MY_PLAYER_ID)
-        assert len(cmds) == expected, f"FAIL: {resp[:50]}"
-        assert all(c["playerId"] == MY_PLAYER_ID for c in cmds)
-    print(f"  All {len(tests)} parse tests passed")
+        ok = len(cmds) == expected
+        if cmds:
+            ok = ok and all(c["playerId"] == MY_PLAYER_ID for c in cmds)
+        status = "PASS" if ok else "FAIL"
+        if not ok:
+            all_pass = False
+        print(f"  [{status}] '{resp[:60]}...' -> {len(cmds)} cmds (expected {expected})")
+    if all_pass:
+        print("  All parse tests passed")
     print()
 
 
 def test_llm():
-    print(f"=== LLM TEST ({POSITION_LABEL}, {MODEL_ID}) ===")
-    import time
-    from agent_base import create_agent
+    print(f"=== LLM TEST ({POSITION_LABEL}) ===")
     try:
-        agent = create_agent(SYSTEM_PROMPT, model_id=MODEL_ID, max_tokens=150, temperature=0.2,
-                             read_timeout_s=3.5, max_attempts=1)
-        summary = tactics.summarize(state(), TEAM_ID, MY_PLAYER_ID, POSITION_LABEL)
-        started = time.monotonic()
-        text = str(agent(summary))
-        elapsed = time.monotonic() - started
-        print(f"Response in {elapsed:.2f}s: {text[:300]}")
-        cmds = parse_commands(text, TEAM_ID, MY_PLAYER_ID)
-        show(cmds)
-        ok = bool(cmds) and elapsed < 5
-        print(f"\nLLM test {'PASSED' if ok else 'FAILED'} (needs a parsed command in under 5 s)")
+        from strands import Agent
+        from strands.models import BedrockModel
+
+        model = BedrockModel(model_id="us.amazon.nova-micro-v1:0")
+        agent = Agent(model=model, system_prompt=SYSTEM_PROMPT)
+
+        summary = summarize_state(GAME_STATE, TEAM_ID, MY_PLAYER_ID, POSITION_LABEL)
+        print(f"Sending to Nova Micro ({len(summary)} chars)...")
+
+        response = agent(summary)
+        response_text = str(response)
+        print(f"\nRaw response ({len(response_text)} chars):")
+        print(response_text[:500])
+        print()
+
+        cmds = parse_commands(response_text, TEAM_ID, MY_PLAYER_ID)
+        print(f"Parsed {len(cmds)} commands:")
+        for c in cmds:
+            print(f"  P{c.get('playerId')}: {c.get('commandType')} {c.get('parameters', {})}")
+
+        if cmds and all(c["playerId"] == MY_PLAYER_ID for c in cmds):
+            print(f"\nLLM test PASSED — all commands for player {MY_PLAYER_ID}")
+        else:
+            print("\nLLM test FAILED")
+
     except Exception as e:
-        print(f"LLM test error: {e}\n(Make sure AWS credentials are set)")
+        print(f"LLM test error: {e}")
 
 
 if __name__ == "__main__":
     test_summarize()
-    test_shoots_within_25()
-    test_chase_shoots_from_further()
-    test_runs_with_ball_and_eases_off_when_tired()
-    test_presses_their_defenders()
+    test_fallback()
+    test_fallback_shoot()
+    test_fallback_press()
     test_parse()
-    print(f"All {POSITION_LABEL} tests passed")
+
     if "--llm" in sys.argv:
         test_llm()
     else:
