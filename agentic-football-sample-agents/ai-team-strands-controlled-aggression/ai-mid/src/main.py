@@ -44,6 +44,7 @@ CHASE: everything forward.
 - PRESS_BALL (0.95) within ~32. Position at x = ball_x * 0.8. SHOOT if distOppGoal < 32.
 
 ## Always
+- ALONE IN FRONT OF GOAL: if you have the ball within ~35 of the opponent goal and no opponent except the goalkeeper is between you and the goal, SHOOT (power 1.0), in every MODE.
 - KICKOFF OURS: if you have the ball, PASS "THROUGH" to a forward at once; otherwise sprint to your ATTACK position. KICKOFF THEIRS: PRESS_BALL 0.9 straight away.
 - Never SLIDE_TACKLE (fouls and cards).
 - If the Tactics block lists coach instructions, the LAST one overrides these rules when it applies to you (midfielder/midfield) or the whole team.

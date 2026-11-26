@@ -46,6 +46,7 @@ CHASE:
 - You have the ball → PASS forward, or SHOOT within ~28 of the opponent goal.
 
 ## Always
+- ALONE IN FRONT OF GOAL: if you have the ball within ~35 of the opponent goal and no opponent except the goalkeeper is between you and the goal, SHOOT (power 1.0), in every MODE.
 - You are the last outfield player. Never SLIDE_TACKLE (fouls and cards).
 - KICKOFF: MOVE_TO your ATTACK position.
 - If the Tactics block lists coach instructions, the LAST one overrides these rules when it applies to you (defender/defense) or the whole team.

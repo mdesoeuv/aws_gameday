@@ -45,6 +45,13 @@ ROLE_BY_ID = {0: "GK", 1: "DEF", 2: "MID", 3: "FWD", 4: "FWD"}
 EMPTY_NET_GK_DIST = 15.0
 # Longest shot worth taking at an empty net.
 EMPTY_NET_RANGE = 55.0
+# Alone in front of goal (only the keeper to beat): shoot from up to this far,
+# whatever the role's shoot_threshold. Further out, keep running at goal.
+ALONE_SHOT_RANGE = 35.0
+# ...and no further than this from the centre line (no shots from the corner).
+ALONE_MAX_Y = 18.0
+# An outfield opponent this close to the line to goal, and not behind us, blocks it.
+ALONE_LANE_WIDTH = 4.0
 # A lane is open when no opponent is within this distance of it.
 LANE_OPEN = 2.5
 # Pressure: an opponent within this distance of the ball carrier.
@@ -221,6 +228,25 @@ def shot_aim(w: World, height: str = "B") -> str:
     return height + letter
 
 
+def alone_vs_keeper(w: World) -> bool:
+    """In front of goal with only the keeper to beat.
+
+    In front: within ALONE_SHOT_RANGE of the goal and within ALONE_MAX_Y of the
+    centre line. Alone: no opponent outfield player level with or ahead of us
+    within ALONE_LANE_WIDTH of the line to goal. Defenders behind us can't
+    block the shot, so they don't count.
+    """
+    if _d(w.pos, w.opp_goal) > ALONE_SHOT_RANGE or abs(w.pos[1]) > ALONE_MAX_Y:
+        return False
+    me = w.progress(w.pos)
+    for i, o in w.opponents.items():
+        if i == 0:
+            continue
+        if w.progress(o) >= me - 1.0 and seg_dist(o, w.pos, w.opp_goal) < ALONE_LANE_WIDTH:
+            return False
+    return True
+
+
 def consider_shot(w: World, cfg: FallbackConfig) -> tuple[dict, str] | None:
     d_goal = _d(w.pos, w.opp_goal)
     gk = w.opponents.get(0)
@@ -232,6 +258,10 @@ def consider_shot(w: World, cfg: FallbackConfig) -> tuple[dict, str] | None:
     if gk_off > EMPTY_NET_GK_DIST and d_goal < EMPTY_NET_RANGE and lane > LANE_OPEN:
         return (_cmd("SHOOT", w, {"aim_location": "CENTER" if gk_off > 25 else shot_aim(w, "B"), "power": 1.0}),
                 f"keeper is {gk_off:.0f} off his line: shoot at the empty net")
+    if alone_vs_keeper(w):
+        power = cfg.shoot_power if d_goal < 18 else 1.0
+        return (_cmd("SHOOT", w, {"aim_location": shot_aim(w, height), "power": power}),
+                f"alone in front of goal ({d_goal:.0f} away, only the keeper to beat): shoot")
     if d_goal < cfg.shoot_threshold:
         power = cfg.shoot_power if d_goal < 18 else max(cfg.shoot_power, 0.95)
         return (_cmd("SHOOT", w, {"aim_location": shot_aim(w, height), "power": power}),

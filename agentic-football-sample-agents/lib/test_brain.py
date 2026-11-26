@@ -102,6 +102,37 @@ def test_empty_net_long_shot():
     print("  [PASS] empty net: shoot from distance when the keeper is off his line")
 
 
+def test_alone_in_front_of_goal_always_shoots():
+    # Their outfield players are all behind our forward, who is 30 from goal:
+    # past FWD's 25 threshold, but only the keeper to beat.
+    behind = {1: (10, 0), 2: (5, 5), 3: (-20, 10), 4: (-20, -10)}
+    s = scene(home={3: (25, 0)}, away=behind, ball=(25, 0), holder=("home", 3))
+    cmd = first(s, 3)
+    assert cmd["commandType"] == "SHOOT" and cmd["parameters"]["power"] == 1.0, cmd
+    # Any role: midfielder 33 out, defender 34 out (thresholds 28 and 20)
+    s = scene(home={2: (22, 0)}, away=behind, ball=(22, 0), holder=("home", 2))
+    assert first(s, 2)["commandType"] == "SHOOT"
+    s = scene(home={1: (21, -3)}, away=behind, ball=(21, -3), holder=("home", 1))
+    assert first(s, 1)["commandType"] == "SHOOT"
+    # In PROTECT and CHASE too
+    for mode in (PROTECT, CHASE):
+        s = scene(home={3: (25, 0)}, away=behind, ball=(25, 0), holder=("home", 3))
+        assert decide(s, 3, mode=mode).commands[0]["commandType"] == "SHOOT"
+    # AWAY mirror
+    s = scene(away={3: (-25, 0)}, home={1: (-10, 0), 2: (-5, 5), 3: (20, -10), 4: (20, 10)},
+              ball=(-25, 0), holder=("away", 3))
+    assert first(s, 3, AWAY)["commandType"] == "SHOOT"
+    # A defender between us and goal: not alone, keep running
+    s = scene(home={3: (25, 0)}, away={**behind, 1: (40, 1)}, ball=(25, 0), holder=("home", 3))
+    assert first(s, 3)["commandType"] != "SHOOT"
+    # Too far out (45), or out wide (y=25): run at goal instead
+    s = scene(home={3: (10, 0)}, away={1: (0, 0), 2: (-5, 5)}, ball=(10, 0), holder=("home", 3))
+    assert first(s, 3)["commandType"] == "MOVE_TO"
+    s = scene(home={3: (30, 25)}, away=behind, ball=(30, 25), holder=("home", 3))
+    assert first(s, 3)["commandType"] != "SHOOT"
+    print("  [PASS] alone in front of goal: shoot in every mode and role; not when blocked, too far or too wide")
+
+
 def test_midfielder_picks_open_forward_not_blocked_one():
     # P4 lane blocked by away P1 sitting on it; P3 is open.
     s = scene(home={2: (0, 0), 3: (20, -10), 4: (20, 10)},
@@ -223,6 +254,7 @@ if __name__ == "__main__":
     test_ambiguous_holder_resolves_to_player_at_the_ball()
     test_shot_aims_away_from_keeper_both_teams()
     test_empty_net_long_shot()
+    test_alone_in_front_of_goal_always_shoots()
     test_midfielder_picks_open_forward_not_blocked_one()
     test_defender_never_passes_back_to_keeper_by_default()
     test_exactly_one_chaser_for_a_loose_ball()
