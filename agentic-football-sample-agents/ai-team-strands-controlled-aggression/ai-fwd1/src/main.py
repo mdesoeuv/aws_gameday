@@ -51,6 +51,9 @@ CHASE:
 - If the Tactics block lists coach instructions, the LAST one overrides these rules when it applies to you (forward/attack) or the whole team.
 - If TIRED, sprint only with the ball or to press a nearby carrier.
 
+## Suggested command
+The state ends with a "Suggested command" worked out from exact positions (open lanes, who is nearest, where the keeper is). Return it unchanged unless the coach's LAST instruction asks for something else. Don't redo its arithmetic.
+
 ## Commands (commandType → parameters)
 ONE-SHOT:
 - MOVE_TO: target_x (float), target_y (float), sprint (bool)
@@ -99,8 +102,9 @@ FALLBACKS = {
     ),
 }
 
-tactics = Tactics()
-fallback_commands = tactics.build_fallback(FALLBACKS)
+tactics = Tactics(logger=app.logger)
+fallback_commands = tactics.build_brain(FALLBACKS)   # geometry engine, same configs per mode
+LLM_DEADLINE_S = float(os.environ.get("LLM_DEADLINE_S", "2.0"))
 
 
 # --- Wire it up ---
@@ -114,6 +118,8 @@ create_invoke_handler(
     fallback_cfg=ATTACK_CFG,
     summarize_fn=tactics.summarize,
     reset_history_each_tick=True,
+    rules_first=tactics.rules_first,
+    llm_deadline_s=LLM_DEADLINE_S,
 )
 
 if __name__ == "__main__":

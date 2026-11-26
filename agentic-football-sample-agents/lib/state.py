@@ -2,6 +2,10 @@
 
 import math
 
+# A player this close to the ball is treated as the one carrying it when the
+# possession id matches a player on each team.
+POSSESSION_RADIUS = 4.0
+
 
 # ---------------------------------------------------------------------------
 # Format-agnostic helpers — handle both new (agentId/teamCode/possessionAgentId)
@@ -50,18 +54,20 @@ def _resolve_holder(ball: dict, players: list):
 
     agentId is not unique across teams — the same agentId_N appears once per
     team — so an id match alone cannot always identify the player. When the
-    id is ambiguous we keep the long-standing behaviour of taking the first
-    match in players[], rather than guessing: a positional tie-break on
-    distance to the ball looks appealing but picks the wrong team whenever
-    possession has just changed and the ball has not yet caught up.
+    id is ambiguous and exactly one of the candidates is at the ball (within
+    POSSESSION_RADIUS), that one is the holder.
 
-    Ambiguity is therefore no worse than before. What changes is that the
-    team is now checked against the resolved holder (see holder_is_me), so a
-    player can no longer act on a ball the opposing player of the same index
-    is carrying.
+    This used to always take the first match in players[], which is the HOME
+    player when HOME is listed first. Whenever the away player of the same
+    index had the ball, HOME agents read it as their own: the forward tried
+    to shoot a ball it did not have and nobody pressed the real carrier.
 
-    TODO: drop the ambiguity entirely once the server exposes a globally
-    unique player id, or sends a team discriminator alongside possession.
+    When neither or both candidates are at the ball (the instant possession
+    changes hands, or a state where the ball isn't at the holder's feet) the
+    first match is still used, as before.
+
+    A team discriminator (possessionTeamId / possessionTeamCode), when the
+    server sends one, is applied first and makes the tie-break unnecessary.
     """
     holder_agent = ball.get("possessionAgentId")
     if isinstance(holder_agent, str):
@@ -71,10 +77,20 @@ def _resolve_holder(ball: dict, players: list):
         if pid is None:
             return None
         matches = [p for p in players if p.get("playerId") == pid]
-        team = ball.get("possessionTeamId")
-        if team is not None:
-            matches = [p for p in matches if p.get("teamId") == team]
 
+    team = ball.get("possessionTeamId")
+    if isinstance(team, int) and len(matches) > 1:
+        matches = [p for p in matches if _is_my_team(p, team)] or matches
+    code = ball.get("possessionTeamCode")
+    if isinstance(code, str) and len(matches) > 1:
+        team_from_code = 0 if code.strip().lower() == "home" else 1
+        matches = [p for p in matches if _is_my_team(p, team_from_code)] or matches
+
+    if len(matches) > 1 and isinstance(ball.get("position"), dict):
+        ball_pos = ball["position"]
+        at_ball = [p for p in matches if dist(p.get("position") or {}, ball_pos) <= POSSESSION_RADIUS]
+        if len(at_ball) == 1:
+            return at_ball[0]
     return matches[0] if matches else None
 
 

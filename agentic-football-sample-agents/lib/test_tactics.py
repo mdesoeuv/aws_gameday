@@ -205,6 +205,93 @@ def test_create_agent_options():
     print("  [PASS] create_agent: token cap, temperature, timeout and no retries")
 
 
+def test_repeated_instruction_is_honoured():
+    """attack → protect → attack used to stay in PROTECT: the repeat was deduped by text."""
+    t = Tactics()
+    t.observe(_state(tick=1, teamChat=["mode: attack"]), HOME)
+    assert t.observe(_state(tick=2, teamChat=["mode: attack", "mode: protect"]), HOME).mode == PROTECT
+    snap = t.observe(_state(tick=3, teamChat=["mode: attack", "mode: protect", "mode: attack"]), HOME)
+    assert snap.mode == ATTACK and len(snap.coach) == 3
+    # Re-sent unchanged: nothing new
+    assert len(t.observe(_state(tick=4, teamChat=["mode: attack", "mode: protect", "mode: attack"]), HOME).coach) == 3
+    # Sliding window of the last 2 messages
+    t2 = Tactics()
+    t2.observe(_state(tick=1, teamChat=["mode: chase", "mode: protect"]), HOME)
+    snap = t2.observe(_state(tick=2, teamChat=["mode: protect", "mode: chase"]), HOME)
+    assert snap.mode == CHASE and snap.coach == ["mode: chase", "mode: protect", "mode: chase"]
+    print("  [PASS] teamChat: repeated instruction and sliding window")
+
+
+def test_kickoff_side_inferred():
+    t = Tactics()
+    t.observe(_state(tick=10, score={"home": 0, "away": 0}), HOME)
+    s = _state(tick=11, score={"home": 1, "away": 0}, playMode="KICK_OFF", modeTeamId=None)
+    s["ball"]["isFree"] = True
+    assert t.observe(s, HOME).our_kickoff is False     # we scored, they kick off
+    assert t.observe(s, AWAY).our_kickoff is True
+    # The ball holder wins over the score rule
+    s2 = _state(tick=12, score={"home": 1, "away": 0}, playMode="KICK_OFF", modeTeamId=None)
+    s2["ball"]["position"] = {"x": 14, "y": -5, "z": 0}   # at home P3
+    assert t.observe(s2, HOME).our_kickoff is True
+    print("  [PASS] kickoff side from the last goal or the ball holder when modeTeamId is missing")
+
+
+def test_countdown_clock_does_not_reset_history():
+    t = Tactics()
+    t.observe(_state(tick=1, gameTime=300, teamChat=["mode: chase"]), HOME)
+    snap = t.observe(_state(tick=2, gameTime=290, teamChat=["mode: chase"]), HOME)
+    assert snap.source == "coach" and snap.mode == CHASE
+    print("  [PASS] a decreasing gameTime with an increasing tick is not a new match")
+
+
+def test_llm_deadline_and_rules_first():
+    import time
+    from agent_base import create_invoke_handler
+    from test_helpers import _FakeApp
+
+    class SlowAgent:
+        def __init__(self, delay):
+            self.messages, self.calls, self.delay = [], 0, delay
+
+        def __call__(self, prompt):
+            self.calls += 1
+            time.sleep(self.delay)
+            return '[{"commandType":"INTERCEPT","parameters":{"aggressive":true}}]'
+
+    fallback = lambda gs, tid, pid: [{"commandType": "SET_STANCE", "playerId": pid, "teamId": tid,
+                                       "parameters": {"stance": 1}, "duration": 0}]
+    payload = {"prompt": json.dumps({"gameState": GAME_STATE, "teamId": 0, "myPlayers": [2]})}
+
+    async def run(handler):
+        return [json.loads(c) async for c in handler(payload, None)]
+
+    async def two_ticks(handler):
+        # Timed inside the loop: asyncio.run() itself waits for the background
+        # thread at shutdown, which a long-lived server loop never does.
+        started = time.monotonic()
+        out = await run(handler), await run(handler)
+        return out, time.monotonic() - started
+
+    slow = SlowAgent(0.5)
+    h = create_invoke_handler(_FakeApp(), slow, 2, "MID", fallback, FallbackConfig(), llm_deadline_s=0.1)
+    (out1, out2), elapsed = asyncio.run(two_ticks(h))
+    assert elapsed < 0.3, f"deadline not enforced ({elapsed:.2f}s)"
+    assert out1[0][0]["commandType"] == "SET_STANCE" and out2[0][0]["commandType"] == "SET_STANCE"
+    assert slow.calls == 1, "second tick must not queue behind the running call"
+    time.sleep(0.5)
+
+    fast = SlowAgent(0.0)
+    h = create_invoke_handler(_FakeApp(), fast, 2, "MID", fallback, FallbackConfig(), llm_deadline_s=1.0)
+    assert asyncio.run(run(h))[0][0]["commandType"] == "INTERCEPT"
+
+    fast = SlowAgent(0.0)
+    h = create_invoke_handler(_FakeApp(), fast, 2, "MID", fallback, FallbackConfig(), llm_deadline_s=1.0,
+                              rules_first=lambda gs, tid, pid: [{"commandType": "SHOOT", "playerId": pid,
+                                                                  "teamId": tid, "parameters": {}, "duration": 0}])
+    assert asyncio.run(run(h))[0][0]["commandType"] == "SHOOT" and fast.calls == 0
+    print("  [PASS] LLM deadline, no queueing behind a slow call, rules_first skips the LLM")
+
+
 if __name__ == "__main__":
     print("=== TACTICS ===")
     test_mode_from_score()
@@ -219,4 +306,8 @@ if __name__ == "__main__":
     test_gk_distribution_options_and_default_unchanged()
     test_invoke_handler_options()
     test_create_agent_options()
+    test_repeated_instruction_is_honoured()
+    test_kickoff_side_inferred()
+    test_countdown_clock_does_not_reset_history()
+    test_llm_deadline_and_rules_first()
     print("All tactics tests passed")

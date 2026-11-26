@@ -1,6 +1,8 @@
 """Base agent factory for AI soccer position agents."""
 
+import asyncio
 import json
+import threading
 import time
 from typing import Callable
 from strands import Agent
@@ -101,6 +103,8 @@ def create_invoke_handler(
     *,
     summarize_fn: Callable[[dict, int, int, str], str] = summarize_state,
     reset_history_each_tick: bool = False,
+    rules_first: Callable[[dict, int, int], list[dict] | None] | None = None,
+    llm_deadline_s: float | None = None,
 ):
     """Create and register the @app.entrypoint invoke handler.
 
@@ -117,9 +121,54 @@ def create_invoke_handler(
                                messages (about 20 ticks), which grows every
                                prompt and slows each decision. Turn this on when
                                everything the model needs is in the summary.
+      rules_first              rules_first(game_state, team_id, player_id)
+                               returns commands to send without asking the
+                               LLM, or None to ask it. Used for urgent ticks
+                               (on the ball), where waiting 1-3 s for a model
+                               means acting on a stale state.
+      llm_deadline_s           hard wall-clock budget for the LLM call. Past
+                               it the fallback answers. Ticks arrive about
+                               every 2 s and the server gives up at 5 s, and
+                               botocore timeouts alone don't bound the total
+                               (connect + read can exceed 5 s). While a timed
+                               out call is still running, later ticks skip the
+                               LLM instead of queueing behind it.
     """
     log = app.logger
     last_resort = build_last_resort(fallback_cfg, my_player_id)
+    llm_busy = threading.Lock()
+
+    def call_llm(state_summary: str) -> str:
+        if reset_history_each_tick:
+            agent.messages.clear()
+        return str(agent(state_summary))
+
+    def call_llm_locked(state_summary: str) -> str:
+        try:
+            return call_llm(state_summary)
+        finally:
+            llm_busy.release()
+
+    async def ask_llm(state_summary: str) -> str | None:
+        """Model text, or None when it is busy or past the deadline."""
+        if llm_deadline_s is None:
+            return call_llm(state_summary)
+        if not llm_busy.acquire(blocking=False):
+            log.warn(f"{position_label} previous LLM call still running, using fallback")
+            return None
+        try:
+            future = asyncio.get_running_loop().run_in_executor(None, call_llm_locked, state_summary)
+        except Exception:
+            llm_busy.release()
+            raise
+        # A call that outlives the deadline finishes in the background; read
+        # its exception so asyncio doesn't log "exception was never retrieved".
+        future.add_done_callback(lambda f: f.cancelled() or f.exception())
+        try:
+            return await asyncio.wait_for(asyncio.shield(future), llm_deadline_s)
+        except asyncio.TimeoutError:
+            log.warn(f"{position_label} LLM missed the {llm_deadline_s:.1f}s deadline, using fallback")
+            return None
 
     @app.entrypoint
     async def invoke(payload, context):
@@ -134,16 +183,24 @@ def create_invoke_handler(
             my_players = prompt_data.get("myPlayers", [my_player_id])
             effective_pid = my_players[0] if my_players else my_player_id
 
+            log.info(f"{position_label} agent invoked for team {team_id}, controlling player {effective_pid}")
+
+            if rules_first is not None:
+                commands = rules_first(game_state, team_id, effective_pid)
+                if commands:
+                    log.info(f"{position_label} rules answered: {[c.get('commandType') for c in commands]}")
+                    yield json.dumps(commands)
+                    return
+
             state_summary = summarize_fn(
                 game_state, team_id, effective_pid, position_label
             )
-            log.info(f"{position_label} agent invoked for team {team_id}, controlling player {effective_pid}")
 
-            if reset_history_each_tick:
-                agent.messages.clear()
             started = time.monotonic()
-            response = agent(state_summary)
-            response_text = str(response)
+            response_text = await ask_llm(state_summary)
+            if response_text is None:
+                yield json.dumps(fallback_fn(game_state, team_id, effective_pid))
+                return
             log.info(f"{position_label} LLM answered in {(time.monotonic() - started) * 1000:.0f} ms")
 
             def on_recovered(raw: str) -> None:

@@ -101,6 +101,23 @@ def test_team_code_case_is_tolerated():
     print("=== TEAMCODE: upper/title case tolerated ===")
 
 
+def test_away_holder_at_the_ball_is_not_read_as_home():
+    """Away p3 carries the ball; home p3 is far away. Used to resolve to home p3 (first in the list)."""
+    players = copy.deepcopy(_players())
+    away3 = next(p for p in players if p["teamCode"] == "away" and p["agentId"] == "agentId_3")
+    ball = _ball(position={"x": away3["position"]["x"], "y": away3["position"]["y"], "z": 0})
+    assert get_possession_info(ball, players, HOME) == (3, "OPP player 3", False)
+    assert holder_is_me(ball, players, HOME, 3) is False
+    assert holder_is_me(ball, players, AWAY, 3) is True
+    print("=== HOLDER: shared id resolves to the player at the ball ===")
+
+
+def test_team_discriminator_wins_when_sent():
+    ball = _ball(possessionTeamCode="away")
+    assert get_possession_info(ball, _players(), HOME)[2] is False
+    print("=== HOLDER: possessionTeamCode, when present, decides the team ===")
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     for fn in fns:

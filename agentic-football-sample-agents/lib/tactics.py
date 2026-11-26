@@ -16,6 +16,12 @@ The snapshot drives both layers of the agent:
   - Tactics.summarize() appends it to the state summary the LLM reads
   - Tactics.build_fallback() picks the FallbackConfig for the current mode,
     so the rule-based layer plays the same tactic as the prompt
+  - Tactics.build_brain() does the same with the geometry engine in
+    lib/brain.py, and enables rules_first() (answer urgent ticks without the
+    LLM) and a suggested command in the LLM summary
+
+Kickoff side comes from modeTeamId when sent, else the ball holder, else the
+last goal (the team that conceded kicks off).
 
 Coaching history lives in this process. It is reset when a new match starts
 (tick or gameTime goes backwards) and is lost if AgentCore starts a new
@@ -30,8 +36,9 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable
 
+import brain
 from fallback import FallbackConfig, build_fallback
-from state import _is_my_team, _player_idx, summarize_state
+from state import _ball_is_free, _is_my_team, _player_idx, _resolve_holder, summarize_state
 
 ATTACK, PROTECT, CHASE = "ATTACK", "PROTECT", "CHASE"
 MODES = (ATTACK, PROTECT, CHASE)
@@ -161,47 +168,99 @@ class TacticalSnapshot:
 class Tactics:
     """Per-agent tactical state. Create one per agent process."""
 
-    def __init__(self, match_duration_s: float = DEFAULT_MATCH_DURATION_S, history_size: int = 6):
+    def __init__(self, match_duration_s: float = DEFAULT_MATCH_DURATION_S, history_size: int = 6,
+                 logger=None):
         self.match_duration_s = match_duration_s
+        self.log = logger
         self._history: deque[str] = deque(maxlen=history_size)
         self._seen: set = set()
+        self._prev_chat_keys: list = []
         self._coach_mode: str | None = None
         self._last_tick = None
         self._last_time = None
+        self._max_time = 0.0
+        self._last_score: tuple[int, int] | None = None
+        self._next_kickoff_team: int | None = None
+        self.last_match_length_s: float | None = None
+        self._brain_configs: dict[str, FallbackConfig] | None = None
 
     # -- match lifecycle ----------------------------------------------------
 
     def _maybe_new_match(self, game_state: dict) -> None:
         tick = game_state.get("tick")
         gt = game_state.get("gameTime")
-        restarted = (
-            (isinstance(tick, (int, float)) and isinstance(self._last_tick, (int, float)) and tick < self._last_tick)
-            or (isinstance(gt, (int, float)) and isinstance(self._last_time, (int, float)) and gt + 5 < self._last_time)
-        )
+        # The tick counter is the reliable signal. gameTime is only used when
+        # there is no tick: GAME_RULES.md doesn't say whether it counts up or
+        # down, and a countdown clock would otherwise look like a restart on
+        # every single tick and wipe the coaching history each time.
+        if isinstance(tick, (int, float)):
+            restarted = isinstance(self._last_tick, (int, float)) and tick < self._last_tick
+        else:
+            restarted = (isinstance(gt, (int, float)) and isinstance(self._last_time, (int, float))
+                         and gt + 5 < self._last_time)
         if restarted:
+            self._end_match()
             self.reset()
         if isinstance(tick, (int, float)):
             self._last_tick = tick
         if isinstance(gt, (int, float)):
             self._last_time = gt
+            self._max_time = max(self._max_time, float(gt))
+
+    def _end_match(self) -> None:
+        """Record how long the previous match ran. The real match length isn't
+        documented, so it is logged for you to set MATCH_DURATION_S from."""
+        if self._max_time > 0:
+            self.last_match_length_s = self._max_time
+            if self.log:
+                self.log.info(f"Previous match ended at gameTime={self._max_time:.0f}s "
+                              f"(MATCH_DURATION_S is {self.match_duration_s:.0f})")
+        self._max_time = 0.0
 
     def reset(self) -> None:
-        """Forget coaching history and any coach-set mode."""
+        """Forget coaching history, any coach-set mode and kickoff tracking."""
         self._history.clear()
         self._seen.clear()
+        self._prev_chat_keys = []
         self._coach_mode = None
+        self._last_score = None
+        self._next_kickoff_team = None
 
     # -- coaching -----------------------------------------------------------
 
     def _ingest_chat(self, team_chat) -> None:
+        """Record instructions that are new this tick.
+
+        teamChat may be re-sent every tick, and may be a sliding window of the
+        latest messages. Entries are compared with the previous tick's list:
+        whatever comes after the overlap is new. Deduplicating by text alone
+        (the old behaviour) ignored a repeated instruction for the rest of the
+        match, so "attack" → "protect" → "attack" stayed in PROTECT.
+
+        Entries with an id are additionally checked against every id seen this
+        match, in case the server reorders them. Plain strings can't be told
+        apart when the list holds a single message that is sent twice in a
+        row: add something to the text ("mode: attack #2") in that case.
+        """
         if not isinstance(team_chat, list):
             return
+        entries = []
         for entry in team_chat:
             text = _entry_text(entry)
-            if not text:
-                continue
-            key = _entry_key(entry, text)
-            if key in self._seen:
+            if text:
+                entries.append((_entry_key(entry, text), text))
+        keys = [k for k, _ in entries]
+
+        prev = self._prev_chat_keys
+        overlap = 0
+        for k in range(min(len(prev), len(keys)), 0, -1):
+            if prev[-k:] == keys[:k]:
+                overlap = k
+                break
+        self._prev_chat_keys = keys
+
+        for key, text in entries[overlap:]:
+            if key[0] != "text" and key in self._seen:
                 continue
             self._seen.add(key)
             self._history.append(text[:200])  # long messages cost latency on every tick
@@ -210,6 +269,33 @@ class Tactics:
                 self._coach_mode = None
             elif wanted in MODES:
                 self._coach_mode = wanted
+
+    # -- kickoff ------------------------------------------------------------
+
+    def _track_score(self, home: int, away: int) -> None:
+        """The team that concedes kicks off next (GAME_RULES.md, Scoring and kickoff)."""
+        if self._last_score is not None:
+            last_home, last_away = self._last_score
+            if home > last_home:
+                self._next_kickoff_team = 1   # HOME scored, AWAY kicks off
+            elif away > last_away:
+                self._next_kickoff_team = 0
+        self._last_score = (home, away)
+
+    def _kickoff_side(self, game_state: dict, team_id: int) -> bool | None:
+        """Whose kickoff it is: modeTeamId if sent, else the ball holder, else who conceded last."""
+        mode_team = game_state.get("modeTeamId")
+        if isinstance(mode_team, int):
+            return mode_team == team_id
+        ball = game_state.get("ball") or {}
+        players = game_state.get("players") or []
+        if _ball_is_free(ball) is not True:
+            holder = _resolve_holder(ball, players)
+            if holder is not None:
+                return _is_my_team(holder, team_id)
+        if self._next_kickoff_team is not None:
+            return self._next_kickoff_team == team_id
+        return None
 
     # -- main entry ---------------------------------------------------------
 
@@ -224,6 +310,7 @@ class Tactics:
         score = game_state.get("score") or {}
         home, away = int(score.get("home", 0) or 0), int(score.get("away", 0) or 0)
         my_score, opp_score = (home, away) if team_id == 0 else (away, home)
+        self._track_score(home, away)
 
         gt = game_state.get("gameTime", 0)
         gt = float(gt) if isinstance(gt, (int, float)) else 0.0
@@ -235,8 +322,7 @@ class Tactics:
             mode, source = mode_from_score(my_score - opp_score, late), "score"
 
         kickoff = str(game_state.get("playMode", "")).upper() == "KICK_OFF"
-        mode_team = game_state.get("modeTeamId")
-        our_kickoff = (mode_team == team_id) if kickoff and isinstance(mode_team, int) else None
+        our_kickoff = self._kickoff_side(game_state, team_id) if kickoff else None
 
         stamina = None
         if my_player_id is not None:
@@ -255,9 +341,63 @@ class Tactics:
     # -- LLM layer ----------------------------------------------------------
 
     def summarize(self, game_state: dict, team_id: int, my_player_id: int, position_label: str) -> str:
-        """state.summarize_state() plus a short tactical block. Drop-in summarize_fn."""
+        """state.summarize_state() plus a short tactical block. Drop-in summarize_fn.
+
+        When build_brain() has been called, the brain's suggested command and
+        its reason are appended too, so the model can copy an exact-geometry
+        answer instead of doing arithmetic.
+        """
         base = summarize_state(game_state, team_id, my_player_id, position_label)
-        return base + "\n\n" + format_snapshot(self.observe(game_state, team_id, my_player_id), position_label)
+        snap = self.observe(game_state, team_id, my_player_id)
+        out = base + "\n\n" + format_snapshot(snap, position_label)
+        if self._brain_configs is not None:
+            decision = self._brain_decision(game_state, team_id, my_player_id, snap)
+            out += "\n\n" + format_suggestion(decision, my_player_id)
+        return out
+
+    # -- brain (geometry engine) ---------------------------------------------
+
+    def build_brain(self, configs: dict[str, FallbackConfig]) -> Callable[[dict, int, int], list[dict]]:
+        """Like build_fallback(), but decides with lib/brain.py geometry.
+
+        Also enables rules_first() and the suggested command in summarize().
+        """
+        if ATTACK not in configs:
+            raise ValueError("configs must include an ATTACK entry")
+        self._brain_configs = {m: configs.get(m, configs[ATTACK]) for m in MODES}
+
+        def brain_commands(game_state: dict, team_id: int, my_player_id: int) -> list[dict]:
+            snap = self.observe(game_state, team_id, my_player_id)
+            return self._brain_decision(game_state, team_id, my_player_id, snap).commands
+
+        return brain_commands
+
+    def _brain_decision(self, game_state, team_id, my_player_id, snap: TacticalSnapshot) -> brain.Decision:
+        cfg = self._brain_configs[snap.mode]
+        d = brain.decide(game_state, team_id, my_player_id, cfg, mode=snap.mode,
+                         kickoff=snap.kickoff, our_kickoff=snap.our_kickoff)
+        if snap.tired:
+            d.commands = [_ease_off(c) for c in d.commands]
+        return d
+
+    def rules_first(self, game_state: dict, team_id: int, my_player_id: int) -> list[dict] | None:
+        """Commands to send without asking the LLM, or None to ask it.
+
+        DECISION_MODE (env): "hybrid" (default) answers from the brain when
+        the situation is urgent (on the ball, nearest to a loose ball, kickoff
+        with the ball) and leaves the rest to the LLM; "rules" never calls
+        the LLM; "llm" always calls it.
+        """
+        if self._brain_configs is None:
+            return None
+        decision_mode = os.environ.get("DECISION_MODE", "hybrid").lower()
+        if decision_mode == "llm":
+            return None
+        snap = self.observe(game_state, team_id, my_player_id)
+        d = self._brain_decision(game_state, team_id, my_player_id, snap)
+        if decision_mode == "rules" or d.urgent:
+            return d.commands
+        return None
 
     # -- rule-based layer ---------------------------------------------------
 
@@ -289,6 +429,15 @@ def _ease_off(cmd: dict) -> dict:
     elif cmd.get("commandType") == "PRESS_BALL" and float(params.get("intensity", 0) or 0) > 0.6:
         cmd = {**cmd, "parameters": {**params, "intensity": 0.6}}
     return cmd
+
+
+def format_suggestion(decision, my_player_id: int) -> str:
+    """One line with the brain's command, in the exact JSON the model must return."""
+    import json
+    cmds = [{k: v for k, v in c.items() if k != "teamId"} for c in decision.commands]
+    return ("## Suggested command (exact geometry)\n"
+            f"Why: {decision.reason}\n"
+            f"{json.dumps(cmds, separators=(',', ':'))}")
 
 
 def format_snapshot(snap: TacticalSnapshot, position_label: str) -> str:

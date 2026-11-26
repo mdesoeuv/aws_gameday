@@ -233,9 +233,21 @@ Coaching is prompt engineering. Clear instructions are acted on more reliably.
 Where this repo's code and the workshop description differ, or where a rule above
 depends on code you may need to write:
 
-- **`teamChat` is not read by the sample agents.** No code in `lib/` or the team folders
-  reads `gameState.teamChat`, and `lib/state.py` does not include it in the summary sent to
-  the LLM. Coaching instructions are ignored until you add that.
+- **`teamChat` is read only by `ai-team-strands-controlled-aggression`** (through
+  `lib/tactics.py`). The other sample teams ignore coaching, and `lib/state.py` does not
+  include it in the summary. The shape of a `teamChat` entry isn't documented: strings and
+  objects with a `message`/`text`/`content` key are accepted. A message is new when it
+  appears after the part of the list that matches the previous tick.
+- **`possessionAgentId` is ambiguous.** `agentId_N` exists on both teams, and nothing
+  documented says which team holds the ball. `lib/state.py` picks the candidate within
+  4 units of the ball, and falls back to the first match in `players` when neither or
+  both are that close. Check a real payload for a team field next to `possessionAgentId`.
+- **Undocumented fields and behaviour the code relies on.** `modeTeamId` (whose kickoff
+  it is) is read when present, otherwise the kickoff side is taken from the ball holder or
+  from the last goal. It isn't documented whether `gameTime` counts up or down, so a new
+  match is detected from `tick` going backwards. The match length and the left/right
+  meaning of `aim_location` (assumed to be from the shooter's view) are unverified; see
+  `MATCH_DURATION_S` and `AIM_SIDE_FLIP` in the controlled-aggression README.
 - **Stamina scale.** The workshop describes `stamina` as 0–100. `lib/state.py` and the
   sample state in `lib/test_helpers.py` treat it as a 0.0–1.0 fraction. Check a real
   payload before writing stamina thresholds into prompts or fallback rules.
