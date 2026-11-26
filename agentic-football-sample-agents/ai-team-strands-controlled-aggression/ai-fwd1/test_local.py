@@ -12,7 +12,7 @@ mock_agentcore()
 
 from state import summarize_state
 from parsing import parse_commands
-from main import fallback_commands, MY_PLAYER_ID, POSITION_LABEL, SYSTEM_PROMPT
+from main import fallback_commands, MY_PLAYER_ID, POSITION_LABEL, SYSTEM_PROMPT, MODEL_ID
 
 
 def test_summarize():
@@ -94,11 +94,11 @@ def test_llm():
         from strands import Agent
         from strands.models import BedrockModel
 
-        model = BedrockModel(model_id="us.amazon.nova-micro-v1:0")
+        model = BedrockModel(model_id=MODEL_ID)
         agent = Agent(model=model, system_prompt=SYSTEM_PROMPT)
 
         summary = summarize_state(GAME_STATE, TEAM_ID, MY_PLAYER_ID, POSITION_LABEL)
-        print(f"Sending to Nova Micro ({len(summary)} chars)...")
+        print(f"Sending to {MODEL_ID} ({len(summary)} chars)...")
 
         response = agent(summary)
         response_text = str(response)
