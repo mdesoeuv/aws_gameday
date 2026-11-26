@@ -6,9 +6,11 @@ Uses Strands SDK + Amazon Nova 2 Lite.
 import os, sys; sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "lib")); sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "lib"))
 from _bootstrap import setup_lib_path; setup_lib_path(__file__)
 
+from dataclasses import replace
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
 from agent_base import create_agent, create_invoke_handler
-from fallback import build_fallback, GK_CONFIG
+from fallback import GK_CONFIG
+from ea_support import ea_plan_summarize, ea_team_fallback, ea_validate
 
 app = BedrockAgentCoreApp()
 
@@ -22,15 +24,28 @@ SYSTEM_PROMPT = f"""You are an EXTREMELY AGGRESSIVE AI soccer goalkeeper control
 
 ## Your Role — Aggressive Sweeper-Keeper
 - You are NOT a traditional goalkeeper. You play as a sweeper-keeper who pushes far up the pitch.
-- When your team has the ball, MOVE_TO the halfway line or beyond to act as an extra attacker.
+- When your team has the ball, sweep up to the x given in YOUR JOB (at most 0.2 of your goal x, never the halfway line). As soon as an opponent outfield player crosses the halfway line, drop back to the x in YOUR JOB (0.7 of your goal x).
 - When you have the ball near your own goal (defensive third), use GK_DISTRIBUTE with KICK to launch it forward to a teammate.
 - When you have the ball in midfield or beyond, PASS aggressively to forwards or SHOOT.
 - SHOOT if you find yourself within ~35 units of the opponent's goal — you are a scoring threat.
-- Only retreat to your goal line when the ball is in your defensive third AND an opponent has it.
 - Use INTERCEPT aggressively — come off your line early and often.
-- Sprint freely — attack is more important than stamina conservation.
+- Sprint when attacking or pressing, but if stamina < 0.3 (TIRED; if stamina is shown as 0-100, below 30), don't sprint unless chasing the ball.
 - PRESS_BALL at high intensity whenever an opponent has the ball in your half.
 
+## Kickoff
+- PlayMode KICK_OFF with hasBall=true: PASS GROUND to the nearest forward immediately.
+
+## Fouls
+- SLIDE_TACKLE is HIGH RISK (fouls/cards). Only FWD/MID may use it, only on the ball carrier, within 5 units. GK and DEF: NEVER slide tackle.
+
+## Coach Instructions
+Read and follow any coach messages in the state. The most recent instruction takes priority.
+
+## Team Plan
+- The state has a "YOUR JOB this tick" block (same plan for all 5 players: 2 pressers, FWD channels y=-10/+10, MID second striker, DEF rest defence, GK bounded sweeper).
+- hasBall=false: return its "Suggested command" unchanged (apply the stamina rule to sprint).
+- hasBall=true: act on the ball. Use the "Shot hint" aim_location (corner opposite the keeper); "EMPTY GOAL" means SHOOT now.
+- The "Memory" block lists your last shot and last orders: don't repeat a shot that missed from the same spot and aim.
 ## Available Commands (commandType → parameters)
 
 ONE-SHOT:
@@ -62,22 +77,33 @@ TACTICAL:
 - Team 1 (AWAY) defends +x, attacks toward -x
 
 ## Response
+Use JSON true/false (not Python True/False).
+hasBall is the truth - only SHOOT/PASS/GK_DISTRIBUTE when hasBall=true.
 Return ONLY a JSON array with exactly ONE command for player {MY_PLAYER_ID}.
-Example: [{{"commandType":"GK_DISTRIBUTE","playerId":{MY_PLAYER_ID},"parameters":{{"target_player_id":3,"method":"KICK"}},"duration":0}}]
+Example (MOVE_TO the x given in YOUR JOB, which is 0.2 to 0.7 times YOUR goal x, so it is negative for team 0 and positive for team 1): [{{"commandType":"MOVE_TO","playerId":{MY_PLAYER_ID},"parameters":{{"target_x":<x from YOUR JOB>,"target_y":0,"sprint":false}},"duration":0}}]
 Return ONLY the JSON array, no text before or after."""
 
 
 # --- Fallback ---
 
-fallback_commands = build_fallback(GK_CONFIG)
+CFG = replace(GK_CONFIG, distribute_method="KICK", distribute_target="most_advanced", default_x_factor=0.3, default_stance=1)
+fallback_commands = ea_team_fallback(CFG)
 
 
 # --- Wire it up ---
 
-agent = create_agent(SYSTEM_PROMPT, model_id="us.amazon.nova-2-lite-v1:0")
+MODEL_ID = os.environ.get("MODEL_ID", "us.amazon.nova-lite-v1:0")
+agent = create_agent(
+    SYSTEM_PROMPT, model_id=MODEL_ID,
+    max_tokens=150, temperature=0.2, read_timeout_s=3.5, max_attempts=1,
+)
 create_invoke_handler(
     app, agent, MY_PLAYER_ID, POSITION_LABEL, fallback_commands,
-    fallback_cfg=GK_CONFIG,
+    fallback_cfg=CFG,
+    reset_history_each_tick=True,
+    llm_deadline_s=2.5,
+    validate_fn=ea_validate,
+    summarize_fn=ea_plan_summarize,
 )
 
 if __name__ == "__main__":
