@@ -1,6 +1,6 @@
 """
 AI Soccer Midfielder Agent (CONTROLLED AGGRESSION) — Controls ONLY player 2 (Midfielder).
-Uses Strands SDK + Amazon Nova Lite (faster than the Nova Pro the other samples use).
+Uses Strands SDK + Amazon Nova 2 Lite (override with the MODEL_ID env var).
 
 Leads the high press and plays through balls to the forwards. Stops pressing to
 protect a lead, presses everything when chasing a goal.
@@ -21,7 +21,7 @@ app = BedrockAgentCoreApp()
 # --- Position Config ---
 MY_PLAYER_ID = 2
 POSITION_LABEL = "MID"
-MODEL_ID = "us.amazon.nova-lite-v1:0"
+MODEL_ID = os.environ.get("MODEL_ID", "us.amazon.nova-2-lite-v1:0")
 
 # --- System Prompt ---
 

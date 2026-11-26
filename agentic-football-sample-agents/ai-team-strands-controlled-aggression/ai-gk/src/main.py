@@ -1,6 +1,6 @@
 """
 AI Soccer Goalkeeper Agent (CONTROLLED AGGRESSION) — Controls ONLY player 0 (Goalkeeper).
-Uses Strands SDK + Amazon Nova Micro.
+Uses Strands SDK + Amazon Nova 2 Lite (override with the MODEL_ID env var).
 
 Stays home so the team can attack with three players without leaving an empty
 goal. Distributes long and early to start counters.
@@ -21,7 +21,7 @@ app = BedrockAgentCoreApp()
 # --- Position Config ---
 MY_PLAYER_ID = 0
 POSITION_LABEL = "GK"
-MODEL_ID = "us.amazon.nova-micro-v1:0"
+MODEL_ID = os.environ.get("MODEL_ID", "us.amazon.nova-2-lite-v1:0")
 
 # --- System Prompt ---
 

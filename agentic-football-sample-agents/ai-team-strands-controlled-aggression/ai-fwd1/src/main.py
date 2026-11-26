@@ -1,6 +1,6 @@
 """
 AI Soccer Forward 1 Agent (CONTROLLED AGGRESSION) — Controls ONLY player 3 (Forward 1).
-Uses Strands SDK + Amazon Nova Lite.
+Uses Strands SDK + Amazon Nova 2 Lite (override with the MODEL_ID env var).
 
 Goal scorer in the negative-y channel. Shoots early, presses the opponent's
 defenders, and makes runs into space when a teammate has the ball.
@@ -21,7 +21,7 @@ app = BedrockAgentCoreApp()
 # --- Position Config ---
 MY_PLAYER_ID = 3
 POSITION_LABEL = "FWD1"
-MODEL_ID = "us.amazon.nova-lite-v1:0"
+MODEL_ID = os.environ.get("MODEL_ID", "us.amazon.nova-2-lite-v1:0")
 CHANNEL_Y = -10   # FWD1 works the negative-y side, FWD2 the positive-y side
 SHOT_AIM = "TR"
 

@@ -1,6 +1,6 @@
 """
 AI Soccer Defender Agent (CONTROLLED AGGRESSION) — Controls ONLY player 1 (Defender).
-Uses Strands SDK + Amazon Nova Micro.
+Uses Strands SDK + Amazon Nova 2 Lite (override with the MODEL_ID env var).
 
 The safety net: holds near halfway as cover against counter-attacks, marks the
 most advanced opponent, and feeds the forwards. Drops deeper to protect a lead
@@ -22,7 +22,7 @@ app = BedrockAgentCoreApp()
 # --- Position Config ---
 MY_PLAYER_ID = 1
 POSITION_LABEL = "DEF"
-MODEL_ID = "us.amazon.nova-micro-v1:0"
+MODEL_ID = os.environ.get("MODEL_ID", "us.amazon.nova-2-lite-v1:0")
 
 # --- System Prompt ---
 
