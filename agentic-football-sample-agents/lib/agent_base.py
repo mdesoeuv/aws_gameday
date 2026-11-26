@@ -1,6 +1,7 @@
 """Base agent factory for AI soccer position agents."""
 
 import json
+import time
 from typing import Callable
 from strands import Agent
 from strands.models import BedrockModel
@@ -10,9 +11,47 @@ from state import summarize_state
 from fallback import FallbackConfig, build_last_resort
 
 
-def create_agent(system_prompt: str, model_id: str = "us.amazon.nova-micro-v1:0") -> Agent:
-    """Create a Strands Agent with the given system prompt."""
-    model = BedrockModel(model_id=model_id)
+def create_agent(
+    system_prompt: str,
+    model_id: str = "us.amazon.nova-micro-v1:0",
+    *,
+    max_tokens: int | None = None,
+    temperature: float | None = None,
+    read_timeout_s: float | None = None,
+    max_attempts: int | None = None,
+) -> Agent:
+    """Create a Strands Agent with the given system prompt.
+
+    The keyword-only options are for latency-sensitive agents. The match
+    server waits at most 5 seconds for a decision, so a call that is slow,
+    retried, or long-winded is worth less than a quick fallback:
+
+      max_tokens      caps the response (one JSON command needs ~100 tokens)
+      temperature     lower values give more consistent JSON
+      read_timeout_s  fail the Bedrock call instead of waiting past the deadline
+      max_attempts    total Bedrock attempts, including the first (1 = no retries)
+
+    Leaving them all as None keeps the previous behaviour.
+    """
+    model_config = {"model_id": model_id}
+    if max_tokens is not None:
+        model_config["max_tokens"] = max_tokens
+    if temperature is not None:
+        model_config["temperature"] = temperature
+
+    client_config = None
+    if read_timeout_s is not None or max_attempts is not None:
+        from botocore.config import Config
+
+        kwargs = {}
+        if read_timeout_s is not None:
+            kwargs["read_timeout"] = read_timeout_s
+            kwargs["connect_timeout"] = min(2.0, read_timeout_s)
+        if max_attempts is not None:
+            kwargs["retries"] = {"total_max_attempts": max_attempts, "mode": "standard"}
+        client_config = Config(**kwargs)
+
+    model = BedrockModel(boto_client_config=client_config, **model_config)
     return Agent(model=model, system_prompt=system_prompt)
 
 
@@ -59,6 +98,9 @@ def create_invoke_handler(
     position_label: str,
     fallback_fn: Callable[[dict, int, int], list[dict]],
     fallback_cfg: FallbackConfig,
+    *,
+    summarize_fn: Callable[[dict, int, int, str], str] = summarize_state,
+    reset_history_each_tick: bool = False,
 ):
     """Create and register the @app.entrypoint invoke handler.
 
@@ -66,6 +108,15 @@ def create_invoke_handler(
       1. LLM response → parse into commands
       2. fallback_fn(game_state, team_id, my_player_id) → rule-based commands
       3. last-resort command from fallback_cfg → single safe command
+
+    Options (defaults keep the previous behaviour):
+      summarize_fn             builds the text sent to the LLM, same signature
+                               as state.summarize_state
+      reset_history_each_tick  clear the agent's conversation before each call.
+                               A Strands Agent otherwise keeps up to 40 prior
+                               messages (about 20 ticks), which grows every
+                               prompt and slows each decision. Turn this on when
+                               everything the model needs is in the summary.
     """
     log = app.logger
     last_resort = build_last_resort(fallback_cfg, my_player_id)
@@ -83,13 +134,17 @@ def create_invoke_handler(
             my_players = prompt_data.get("myPlayers", [my_player_id])
             effective_pid = my_players[0] if my_players else my_player_id
 
-            state_summary = summarize_state(
+            state_summary = summarize_fn(
                 game_state, team_id, effective_pid, position_label
             )
             log.info(f"{position_label} agent invoked for team {team_id}, controlling player {effective_pid}")
 
+            if reset_history_each_tick:
+                agent.messages.clear()
+            started = time.monotonic()
             response = agent(state_summary)
             response_text = str(response)
+            log.info(f"{position_label} LLM answered in {(time.monotonic() - started) * 1000:.0f} ms")
 
             def on_recovered(raw: str) -> None:
                 # The model wrote Python-flavoured JSON (usually `True`/`False`/`None`).

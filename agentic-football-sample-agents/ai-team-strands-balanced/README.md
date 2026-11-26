@@ -158,6 +158,11 @@ ALL_AGENTS = ["ai-gk", "ai-def", "ai-mid", "ai-fwd1", "ai-fwd2", "ai-myagent"]
 
 Commands are what the LLM returns to control the player each tick.
 
+For every command, the game state fields, the match rules and live coaching, see
+[../GAME_RULES.md](../GAME_RULES.md). The original source is the workshop page
+[How to Play: Actions and Stats](https://catalog.us-east-1.prod.workshops.aws/event/dashboard/en-US/workshop/6b-how-to-play/actions-and-stats)
+(requires being signed in to the workshop event).
+
 **One-shot** (execute once):
 - `MOVE_TO` — target_x, target_y, sprint
 - `PASS` — target_player_id, type (GROUND/AERIAL/THROUGH)

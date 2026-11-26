@@ -63,6 +63,12 @@ class FallbackConfig:
     # Pass target filter (player IDs to exclude from pass targets)
     pass_exclude_ids: list[int] = field(default_factory=list)
 
+    # GK distribution (only used when possession_action == "GK_DISTRIBUTE")
+    distribute_method: str = "THROW"
+    """THROW or KICK."""
+    distribute_target: str = "nearest"
+    """'nearest' teammate, or 'most_advanced' (closest to the opponent goal)."""
+
     # Default stance when player not found
     default_stance: int = 0
 
@@ -214,11 +220,14 @@ def _on_ball(cfg, game_state, players, team_id, my_player_id, pos, my_goal_x, op
     if cfg.possession_action == "GK_DISTRIBUTE":
         teammates = [p for p in players if _is_my_team(p, team_id) and _player_idx(p) != my_player_id]
         if teammates:
-            nearest = min(teammates, key=lambda p: dist(p.get("position", {}), pos))
+            if cfg.distribute_target == "most_advanced":
+                target = min(teammates, key=lambda p: abs(p.get("position", {}).get("x", 0) - opp_goal_x))
+            else:
+                target = min(teammates, key=lambda p: dist(p.get("position", {}), pos))
             return [_cmd("GK_DISTRIBUTE", my_player_id, team_id,
-                         {"target_player_id": _player_idx(nearest), "method": "THROW"})]
+                         {"target_player_id": _player_idx(target), "method": cfg.distribute_method})]
         return [_cmd("GK_DISTRIBUTE", my_player_id, team_id,
-                     {"target_player_id": 1, "method": "THROW"})]
+                     {"target_player_id": 1, "method": cfg.distribute_method})]
 
     if cfg.possession_action == "PASS":
         exclude = set(cfg.pass_exclude_ids) | {my_player_id}
