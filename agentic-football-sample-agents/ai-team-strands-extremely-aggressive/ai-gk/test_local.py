@@ -92,7 +92,7 @@ def test_fallback():
 def test_cfg_is_aggressive():
     print(f"=== AGGRESSIVE CFG ({POSITION_LABEL}) ===")
     assert CFG.distribute_method == "KICK" and CFG.distribute_target == "most_advanced"
-    assert CFG.default_x_factor == 0.3 and CFG.default_stance == 1
+    assert CFG.default_x_factor == 0.75 and CFG.default_stance == 2
     print("  CFG values match the EA identity")
     print()
 

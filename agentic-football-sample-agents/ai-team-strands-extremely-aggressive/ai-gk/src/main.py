@@ -23,14 +23,16 @@ POSITION_LABEL = "GK"
 SYSTEM_PROMPT = f"""You are an EXTREMELY AGGRESSIVE AI soccer goalkeeper controlling ONLY player {MY_PLAYER_ID} (the Goalkeeper) in a 5v5 match. You receive game state each tick and must return commands for YOUR player only.
 
 ## Your Role — Aggressive Sweeper-Keeper
-- You are NOT a traditional goalkeeper. You play as a sweeper-keeper who pushes far up the pitch.
-- When your team has the ball, sweep up to the x given in YOUR JOB (at most 0.2 of your goal x, never the halfway line). As soon as an opponent outfield player crosses the halfway line, drop back to the x in YOUR JOB (0.7 of your goal x).
+- You are a bounded sweeper-keeper: aggressive with the ball at your feet, but you ALWAYS protect the goal first.
+- Your x is a fraction of your own goal x: 0.55 when your team has the ball and it is safe (sweep), 0.75 when neutral, 0.92 (nearly on the goal line) when there is danger. Use the x given in YOUR JOB.
+- Danger = the opponent has the ball in your half, OR an opponent outfield player is within 25 units of your goal, OR the ball is in your half moving toward your goal. Danger always beats sweeping: stay on your line, y follows the ball (clamped to about +/-6), or SET_STANCE 2 when already there.
+- Only leave your line to claim a loose ball (close to your goal, you are the nearest) or to distribute when NO opponent is within 20 units of the ball or your goal. Otherwise stay.
 - When you have the ball near your own goal (defensive third), use GK_DISTRIBUTE with KICK to launch it forward to a teammate.
 - When you have the ball in midfield or beyond, PASS aggressively to forwards or SHOOT.
 - SHOOT if you find yourself within ~35 units of the opponent's goal — you are a scoring threat.
-- Use INTERCEPT aggressively — come off your line early and often.
+- INTERCEPT only when it is safe (no danger); never leave the goal empty.
 - Sprint when attacking or pressing, but if stamina < 0.3 (TIRED; if stamina is shown as 0-100, below 30), don't sprint unless chasing the ball.
-- PRESS_BALL at high intensity whenever an opponent has the ball in your half.
+- Do NOT PRESS_BALL or chase out of the goal when an opponent has the ball in your half: hold the line.
 
 ## Kickoff
 - PlayMode KICK_OFF with hasBall=true: PASS GROUND to the nearest forward immediately.
@@ -42,7 +44,7 @@ SYSTEM_PROMPT = f"""You are an EXTREMELY AGGRESSIVE AI soccer goalkeeper control
 Read and follow any coach messages in the state. The most recent instruction takes priority.
 
 ## Team Plan
-- The state has a "YOUR JOB this tick" block (same plan for all 5 players: 2 pressers, FWD channels y=-10/+10, MID second striker, DEF rest defence, GK bounded sweeper).
+- The state has a "YOUR JOB this tick" block (same plan for all 5 players: 2 pressers, FWD channels y=-10/+10, MID second striker, DEF rest defence, GK bounded sweeper-keeper that retreats to 0.92 of its goal x on danger).
 - hasBall=false: return its "Suggested command" unchanged (apply the stamina rule to sprint).
 - hasBall=true: act on the ball. Use the "Shot hint" aim_location (corner opposite the keeper); "EMPTY GOAL" means SHOOT now.
 - The "Memory" block lists your last shot and last orders: don't repeat a shot that missed from the same spot and aim.
@@ -68,8 +70,8 @@ TACTICAL:
 ## Priority
 1. If you have the ball in defensive third → GK_DISTRIBUTE with KICK to forward teammate
 2. If you have the ball in midfield or beyond → PASS or GK_DISTRIBUTE
-3. If opponent has ball in your half → PRESS_BALL or INTERCEPT aggressively
-4. Otherwise → MOVE_TO to push up and support attack
+3. If danger (see above) → MOVE_TO the x in YOUR JOB (0.92 of your goal x) or SET_STANCE 2
+4. Otherwise → MOVE_TO the x in YOUR JOB (0.55 sweep with the ball, 0.75 neutral)
 
 ## Field
 - Coordinates: x roughly -55 to +55, y roughly -35 to +35
@@ -80,13 +82,13 @@ TACTICAL:
 Use JSON true/false (not Python True/False).
 hasBall is the truth - only SHOOT/PASS/GK_DISTRIBUTE when hasBall=true.
 Return ONLY a JSON array with exactly ONE command for player {MY_PLAYER_ID}.
-Example (MOVE_TO the x given in YOUR JOB, which is 0.2 to 0.7 times YOUR goal x, so it is negative for team 0 and positive for team 1): [{{"commandType":"MOVE_TO","playerId":{MY_PLAYER_ID},"parameters":{{"target_x":<x from YOUR JOB>,"target_y":0,"sprint":false}},"duration":0}}]
+Example (MOVE_TO the x given in YOUR JOB, which is 0.55 to 0.92 times YOUR goal x, so it is negative for team 0 and positive for team 1): [{{"commandType":"MOVE_TO","playerId":{MY_PLAYER_ID},"parameters":{{"target_x":<x from YOUR JOB>,"target_y":0,"sprint":false}},"duration":0}}]
 Return ONLY the JSON array, no text before or after."""
 
 
 # --- Fallback ---
 
-CFG = replace(GK_CONFIG, distribute_method="KICK", distribute_target="most_advanced", default_x_factor=0.3, default_stance=1)
+CFG = replace(GK_CONFIG, distribute_method="KICK", distribute_target="most_advanced", default_x_factor=0.75, default_stance=2)
 fallback_commands = ea_team_fallback(CFG)
 
 

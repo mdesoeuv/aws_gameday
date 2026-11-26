@@ -11,9 +11,11 @@ extremely-aggressive identity:
   - DEF is the rest defence while we attack: he stays at the halfway line or
     beyond it (progress >= 0, so x >= 0 for HOME, x <= 0 for AWAY) and drops back
     to our half when they have the ball.
-  - GK is a bounded sweeper: up to my_goal_x * 0.2 when we have the ball, and
-    back to my_goal_x * 0.7 as soon as an opponent outfield player crosses the
-    halfway line into our half.
+  - GK is a bounded sweeper-keeper: 0.55 of the way to our goal when we have the
+    ball and it is safe, 0.75 neutral, and 0.92 (nearly on the line) as soon as
+    there is danger: they have the ball in our half, an opponent outfield player
+    is within GK_DANGER_RADIUS of our goal, or the ball is in our half moving
+    toward our goal. Retreat always beats sweep.
 
 Direction always comes from teamId (get_goal_positions); nothing is hard-coded.
 assign() returns the same Assignment dataclass as team_roles.assign.
@@ -29,11 +31,14 @@ from team_roles import (
     _on_ball_facts, _xy,
 )
 
-# GK x as a fraction of his own goal x (0.2 = 11 from the centre line, 0.7 = 38.5).
-GK_SWEEP_FRACTION = 0.2
-GK_RETREAT_FRACTION = 0.7
-# GK when they have the ball but nobody has crossed halfway yet.
-GK_NEUTRAL_FRACTION = 0.45
+# GK x as a fraction of his own goal x (0.55 = 30.25 from the centre, 0.92 = 50.6, nearly on the line).
+GK_SWEEP_FRACTION = 0.55    # we have the ball and there is no danger
+GK_NEUTRAL_FRACTION = 0.75  # nobody has the ball / no danger
+GK_RETREAT_FRACTION = 0.92  # danger: stay on the line
+GK_DANGER_RADIUS = 25.0     # an opponent outfield player this close to our goal triggers the retreat
+GK_SAFE_RADIUS = 20.0       # the GK only leaves his line (claim / distribute) if no opponent is this close to the ball or goal
+GK_MAX_Y = 6.0
+GK_HOLD_TOL = 1.5           # already this close to the retreat spot: issue SET_STANCE 2 instead of MOVE_TO
 MAX_PRESSERS = 2
 FWD_ATTACK_X = 0.8      # fraction of the opponent goal x the forwards run to
 MID_ATTACK_X = 0.6
@@ -41,9 +46,9 @@ FWD_WAIT_X = 0.1        # forwards wait just past halfway when they don't have t
 DEF_HOME_X = 0.3        # DEF depth (fraction of our goal x) when they have the ball
 
 
-def gk_target_x(my_goal_x: float, our_ball: bool, opp_crossed: bool) -> float:
-    """x the GK sweeps to. Bounded by my_goal_x*0.2 (ours) and my_goal_x*0.7 (retreat)."""
-    if opp_crossed:
+def gk_target_x(my_goal_x: float, our_ball: bool, retreat: bool) -> float:
+    """x the GK stands at. Retreat (danger) dominates sweep; sign comes from my_goal_x."""
+    if retreat:
         return my_goal_x * GK_RETREAT_FRACTION
     if our_ball:
         return my_goal_x * GK_SWEEP_FRACTION
@@ -87,7 +92,6 @@ def assign(game_state: dict, team_id: int, pid: int) -> Assignment | None:
                           None, holder_pid=holder_pid)
 
     our_ball = phase == "OURS"
-    opp_crossed = any(in_our_half(p) for i, p in theirs.items() if i != 0)
 
     # Pressers: the two closest eligible outfield players. Same ranking on every agent.
     target = ball_xy if phase != "THEIRS" else _xy(holder)
@@ -99,18 +103,31 @@ def assign(game_state: dict, team_id: int, pid: int) -> Assignment | None:
     def result(role, reason, command):
         return Assignment(phase, role, reason, command, presser=first, holder_pid=holder_pid)
 
-    # --- GK: bounded sweeper ---
+    # --- GK: sweeper-keeper that stays on his line when there is danger ---
     if pid == 0:
+        outfield = [p for i, p in theirs.items() if i != 0]
+        bvel = ball.get("velocity") or {}
+        toward_goal = float(bvel.get("x", 0) or 0) * direction < -0.5
+        danger = ((phase == "THEIRS" and in_our_half(_xy(holder)))
+                  or any(_d(p, my_goal) <= GK_DANGER_RADIUS for p in outfield)
+                  or (in_our_half(ball_xy) and toward_goal))
+        safe = not any(_d(p, ball_xy) < GK_SAFE_RADIUS or _d(p, my_goal) < GK_SAFE_RADIUS
+                       for p in theirs.values())
         nearest = min(ours, key=lambda i: (_d(ours[i], ball_xy), i))
-        if phase == "LOOSE" and _d(ball_xy, my_goal) < GK_CLAIM_RADIUS and nearest == 0:
-            return result("CHASE", "loose ball close to our goal and you are nearest: claim it",
+        if phase == "LOOSE" and _d(ball_xy, my_goal) < GK_CLAIM_RADIUS and nearest == 0 and safe:
+            return result("CHASE", "loose ball close to our goal, you are nearest and no opponent within 20: claim it",
                           _move(0, team_id, ball_xy, True))
-        gx = gk_target_x(my_goal_x, our_ball, opp_crossed)
-        gy = max(-6.0, min(6.0, ball_xy[1] * 0.3))
-        why = ("an opponent crossed halfway: drop back to 0.7 of the way to our goal" if opp_crossed
-               else "we have the ball: sweep up, never past 0.2 of the way to our goal" if our_ball
-               else "sweep behind the defence, nobody past halfway")
-        return result("GUARD", why, _move(0, team_id, (gx, gy), opp_crossed and not our_ball))
+        gx = gk_target_x(my_goal_x, our_ball, danger)
+        gy = max(-GK_MAX_Y, min(GK_MAX_Y, ball_xy[1] * 0.3))
+        if danger:
+            why = (f"danger (they attack, an opponent within {GK_DANGER_RADIUS:.0f} of our goal, or the ball "
+                   f"comes at us): stay on your line at 0.92 of the way to our goal, y follows the ball")
+            if _d(my_pos, (gx, gy)) <= GK_HOLD_TOL:
+                return result("GUARD", why, _cmd("SET_STANCE", 0, team_id, {"stance": 2}, 0))
+            return result("GUARD", why, _move(0, team_id, (gx, gy), _d(my_pos, (gx, gy)) > 6))
+        why = ("we have the ball and it is safe: sweep up to 0.55 of the way to our goal" if our_ball
+               else "no danger: stand at 0.75 of the way to our goal")
+        return result("GUARD", why, _move(0, team_id, (gx, gy), False))
 
     # --- the two pressers ---
     if pid in pressers:

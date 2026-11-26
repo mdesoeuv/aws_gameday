@@ -4,7 +4,9 @@ import sys
 sys.path.insert(0, os.path.dirname(__file__))
 from test_helpers import mock_agentcore  # noqa: E402
 mock_agentcore()
-from team_roles_aggressive import assign, format_plan, gk_target_x  # noqa: E402
+from team_roles_aggressive import (  # noqa: E402
+    GK_NEUTRAL_FRACTION, GK_RETREAT_FRACTION, GK_SWEEP_FRACTION, assign, format_plan, gk_target_x,
+)
 from ea_support import ea_plan_summarize, ea_team_fallback, ea_validate, shot_hint  # noqa: E402
 from fallback import FWD1_CONFIG  # noqa: E402
 from parsing import VALID_COMMANDS  # noqa: E402
@@ -36,6 +38,7 @@ def mirror(s):
     b, ob = s["ball"], out["ball"]
     ob["position"] = {"x": -b["position"]["x"], "y": -b["position"]["y"], "z": 0}
     ob["isFree"] = b["isFree"]
+    ob["velocity"] = {"x": -b["velocity"]["x"], "y": -b["velocity"]["y"], "z": 0}
     if "possessionAgentId" in b:
         ob["possessionAgentId"] = b["possessionAgentId"]
         ob["possessionTeamCode"] = "away" if b["possessionTeamCode"] == "home" else "home"
@@ -88,18 +91,60 @@ def test_mid_second_striker_and_def_rest_defence_home_and_away():
         assert roles[1].role == "HOLD"
 
 
+def _gk(state, team_id):
+    return assign(state, team_id, 0).command
+
+
 def test_gk_bounded_sweeper():
-    s = scene(ball=(10, 0), holder=("home", 2), away={3: (10, 5), 4: (15, -5)})
-    gk = assign(s, 0, 0).command["parameters"]
-    assert abs(gk["target_x"] - (-55 * 0.2)) < 0.11, gk            # up to my_goal*0.2 when we have the ball
-    crossed = scene(ball=(10, 0), holder=("home", 2), away={3: (-5, 5)})   # opponent past halfway
-    gk = assign(crossed, 0, 0).command["parameters"]
-    assert abs(gk["target_x"] - (-55 * 0.7)) < 0.11, gk
-    # AWAY side mirrors it
-    away_view = mirror(crossed)
-    gk = assign(away_view, 1, 0).command["parameters"]
-    assert abs(gk["target_x"] - 55 * 0.7) < 0.11, gk
-    assert gk_target_x(-55.0, True, False) == -11.0 and gk_target_x(55.0, False, True) == 38.5
+    # Both sides: (name, HOME scene, expected fraction). AWAY sees the mirrored scene.
+    sweep = scene(ball=(10, 0), holder=("home", 2), away={3: (10, 5), 4: (15, -5)})
+    neutral = scene(ball=(10, 0), away={3: (30, 5), 4: (35, -5)})
+    early = scene(ball=(-20, 5), holder=("away", 3), away={3: (-20, 5)})        # they attack in our half
+    near_goal = scene(ball=(10, 0), holder=("home", 2), away={3: (-35, 5)})     # opponent within 25 of our goal
+    incoming = scene(ball=(-15, 0), away={3: (30, 5), 4: (35, -5)})
+    incoming["ball"]["velocity"] = {"x": -6, "y": 0, "z": 0}                    # loose ball in our half heading to goal
+    cases = ((sweep, 0.55), (neutral, 0.75), (early, 0.92), (near_goal, 0.92), (incoming, 0.92))
+    for s, frac in cases:
+        for q in s["players"]:
+            if q["teamCode"] == "home" and q["agentId"] == "agentId_0":
+                q["position"] = {"x": -30, "y": 0}      # not yet on the retreat spot
+        for team_id, state in ((0, s), (1, mirror(s))):
+            cmd = _gk(state, team_id)
+            goal_x = -55.0 if team_id == 0 else 55.0
+            assert cmd["commandType"] == "MOVE_TO", (team_id, frac, cmd)
+            assert abs(cmd["parameters"]["target_x"] - goal_x * frac) < 0.11, (team_id, frac, cmd)
+            assert abs(cmd["parameters"]["target_y"]) <= 6.0 + 1e-6
+    assert gk_target_x(-55.0, True, False) == -55.0 * GK_SWEEP_FRACTION
+    assert gk_target_x(55.0, False, True) == 55.0 * GK_RETREAT_FRACTION
+    assert gk_target_x(55.0, True, True) == 55.0 * GK_RETREAT_FRACTION     # retreat beats sweep
+    assert (GK_SWEEP_FRACTION, GK_NEUTRAL_FRACTION, GK_RETREAT_FRACTION) == (0.55, 0.75, 0.92)
+
+
+def test_gk_retreat_holds_with_stance_when_in_place():
+    for team_id, sign in ((0, -1), (1, 1)):
+        s = scene(ball=(-20, 0), holder=("away", 3), away={3: (-20, 0)}, home={0: (-50.6, 0)})
+        state = s if team_id == 0 else mirror(s)
+        if team_id == 1:
+            for p in state["players"]:
+                if p["agentId"] == "agentId_0" and p["teamCode"] == "away":
+                    p["position"] = {"x": 50.6, "y": 0}
+        cmd = _gk(state, team_id)
+        assert cmd["commandType"] == "SET_STANCE" and cmd["parameters"]["stance"] == 2, (team_id, cmd)
+
+
+def test_gk_loose_ball_claim_guard():
+    # Loose ball 10 from our goal, GK is the nearest. HOME x=-55.
+    free = scene(ball=(-45, 0), home={0: (-47, 0), 1: (-14, 0)}, away={3: (10, 0), 4: (15, 0)})
+    for team_id, state in ((0, free), (1, mirror(free))):
+        cmd = _gk(state, team_id)
+        goal_x = -55.0 if team_id == 0 else 55.0
+        assert cmd["commandType"] == "MOVE_TO" and abs(cmd["parameters"]["target_x"] - (-45 if team_id == 0 else 45)) < 0.11, cmd
+    # An opponent within 20 of the ball: the GK stays on his line instead.
+    risky = scene(ball=(-45, 0), home={0: (-47, 0), 1: (-14, 0)}, away={3: (-30, 0), 4: (15, 0)})
+    for team_id, state in ((0, risky), (1, mirror(risky))):
+        cmd = _gk(state, team_id)
+        goal_x = -55.0 if team_id == 0 else 55.0
+        assert abs(cmd["parameters"]["target_x"] - goal_x * 0.92) < 0.11, (team_id, cmd)
 
 
 def test_all_commands_valid_and_in_bounds():

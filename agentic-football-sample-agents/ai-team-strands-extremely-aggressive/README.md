@@ -2,14 +2,14 @@
 
 Five AI agents that each control a single player in a 5v5 soccer match with an
 **extremely aggressive** play style. Every player prioritizes attacking, the goalkeeper
-pushes forward as a sweeper-keeper, and defensive behavior is minimized across all agents.
+plays as a bounded sweeper-keeper, and defensive behavior is minimized across all agents.
 
 Built with [Strands Agents SDK](https://github.com/strands-agents/sdk-python) and deployed to
 [Amazon Bedrock AgentCore](https://docs.aws.amazon.com/bedrock-agentcore/).
 
 ## Strategy
 
-- **GK**: Bounded sweeper-keeper — steps up to 0.2 of its goal x when we have the ball, drops back to 0.7 once an opponent outfield player crosses the halfway line, KICKs to the most advanced teammate
+- **GK**: Bounded sweeper-keeper that protects the goal. x as a fraction of its goal x: 0.55 when we have the ball and it is safe, 0.75 neutral, 0.92 (nearly on the line) on danger. Danger = they have the ball in our half, or an opponent outfield player is within 25 units of our goal, or the ball is in our half moving toward our goal; it always beats sweeping. On danger the GK moves to the retreat x with y following the ball (clamped to ±6), or `SET_STANCE 2` once there. It only leaves to claim a loose ball or distribute when no opponent is within 20 units of the ball or our goal, then KICKs to the most advanced teammate. Constants are in `lib/team_roles_aggressive.py`
 - **DEF**: Attacking defender — joins every attack but keeps a rest-defence position (halfway line or beyond) while we have the ball
 - **MID**: Second striker — shoots first, passes forward only
 - **FWD1**: Pure goal scorer on the channel y ≈ -10
